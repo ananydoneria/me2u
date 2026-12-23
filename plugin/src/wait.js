@@ -14,8 +14,10 @@ const store = openStore()
 const quit = code => { store.releaseWaiter(session, process.pid); store.close(); process.exit(code) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => quit(0))
 
+// Claude Code keeps a scripted run (claude -p) open until its background hooks end, and there is nobody to wake in one.
+if (headless) quit(0)
 const inUse = () => store.get('SELECT 1 FROM contacts UNION ALL SELECT 1 FROM invites LIMIT 1')
-if (!inUse()) quit(0) // not paired with anyone: don't leave a process running for nothing
+if (!inUse()) quit(0) // not connected to anyone: don't leave a process running for nothing
 store.touchSession({ pid: session, headless })
 if (!store.claimWaiter(session, process.pid)) quit(0) // this session already has one
 

@@ -1,6 +1,5 @@
-import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,8 +27,9 @@ export function world(t) {
       return { name, dir, store, client: makeClient(store) }
     },
     async pair(relay, a, b) {
-      const { code } = await a.client.invite({ name: a.name, relay })
-      await b.client.join({ code, name: b.name })
+      a.store.set('relay', relay)
+      const { link } = await a.client.invite({ name: a.name })
+      await b.client.join({ link, name: b.name })
       await a.client.pull()
     },
     /** A stand-in for a Claude process: long-lived, and the pid that hooks and MCP servers report. */
@@ -38,9 +38,9 @@ export function world(t) {
       cleanups.push(() => child.kill('SIGKILL'))
       return child
     },
-    mcp(person, session) {
+    mcp(person, session, env = {}) {
       const child = spawn(process.execPath, [...NODE, src('mcp.js')], {
-        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid) }, stdio: ['pipe', 'pipe', 'inherit'],
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', HOME: person.dir, ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), ...env }, stdio: ['pipe', 'pipe', 'inherit'],
       })
       cleanups.push(() => child.kill('SIGKILL'))
       const pending = new Map()
@@ -84,16 +84,15 @@ export async function until(check, ms = 5000) {
   throw new Error('timed out waiting')
 }
 
-/** Two people, each with a session and an MCP server, already connected. */
-export async function pairOverMcp(w, relay) {
+/** Two people, each with a session and an MCP server, connected by a link. ME2U_RELAY stands in for the default relay. */
+export async function connect(w, relay) {
   const ann = w.person('ann'), bob = w.person('bob')
+  writeFileSync(join(ann.dir, '.gitconfig'), '[core]\n\teditor = vi\n[user]\n\temail = a@example.com\n\tname = Ann Lee\n')
+  writeFileSync(join(bob.dir, '.gitconfig'), '[user]\n\tname = "Bob Stone"\n')
   const annSession = w.session(), bobSession = w.session()
-  const a = w.mcp(ann, annSession), b = w.mcp(bob, bobSession)
-  const { code } = await a.call('invite', { contact_name: 'Bob Smith', my_name: 'Ann', relay })
-  const joined = await b.call('join', { code, my_name: 'Robert' })
-  assert.equal(joined.connected_to, 'ann')
-  const box = await a.call('inbox')
-  assert.match(box.notices[0], /^bob-smith accepted your invite/)
-  assert.ok(box.notices[0].endsWith(joined.safety_number))
-  return { ann, bob, annSession, bobSession, a, b }
+  const a = w.mcp(ann, annSession, { ME2U_RELAY: relay }), b = w.mcp(bob, bobSession)
+  const invited = await a.call('invite')
+  const joined = await b.call('join', { link: `Hey, paste this into Claude: ${invited.link}. See you there!` })
+  const { notices } = await a.call('inbox')
+  return { ann, bob, annSession, bobSession, a, b, invited, joined, notices }
 }

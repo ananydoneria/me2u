@@ -2,7 +2,7 @@
 //
 // Identity  = an Ed25519 key (signs, and its public half *is* your id) + an X25519 key (receives).
 // Message   = fresh X25519 key per message -> HKDF -> AES-256-GCM, then signed by the sender.
-// Invite    = a random secret shared out of band. The relay sees only a slot name derived from it.
+// Invite    = a link holding a random secret. The relay sees only a slot name derived from it.
 import * as c from 'node:crypto'
 
 const b64 = buf => Buffer.from(buf).toString('base64url')
@@ -74,15 +74,21 @@ export function open(me, contact, env) {
 
 // --- invites ----------------------------------------------------------------------------------
 
-export const newInviteSecret = () => randomId(20)
-export const inviteSlot = secret => derive(raw(secret), '', 'me2u/1/invite-slot', 32).toString('hex')
-const inviteKey = secret => derive(raw(secret), '', 'me2u/1/invite-key', 32)
+export const newInviteSecret = () => c.randomBytes(16).toString('hex')
+export const inviteSlot = secret => derive(secret, '', 'me2u/1/invite-slot', 32).toString('hex')
+const inviteKey = secret => derive(secret, '', 'me2u/1/invite-key', 32)
 
-export const encodeInvite = (relay, secret) => `me2u1.${b64(relay)}.${secret}`
-export function decodeInvite(code) {
-  const m = /^me2u1\.([\w-]+)\.([\w-]{27})$/.exec(String(code).trim())
-  if (!m) throw new Error('That is not a me2u invite code. It should look like me2u1.xxxx.yyyy')
-  return { relay: raw(m[1]).toString('utf8'), secret: m[2] }
+// https://relay/join#secret[.access key]. Browsers never send what follows the # to a server, so opening the
+// link shows the relay's instructions page without telling the relay the secret.
+export function inviteLink(relay, secret) {
+  const [base, key] = relay.split('#')
+  return `${base}/join#${secret}${key ? `.${key}` : ''}`
+}
+/** Finds the link in whatever text it was sent with. */
+export function readInviteLink(text) {
+  const m = /(https?:\/\/[^\s#<>"'`]+)\/join#([0-9a-f]{32})(?:\.([\w-]+))?/.exec(String(text ?? ''))
+  if (!m) throw new Error('That is not a complete me2u link. It looks like https://…/join#… and everything after the # is needed.')
+  return { relay: m[3] ? `${m[1]}#${m[3]}` : m[1], secret: m[2] }
 }
 
 /** A signed "business card", readable only with the invite secret. `role` stops one side's card being echoed back. */

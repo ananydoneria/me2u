@@ -5,6 +5,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { newIdentity, randomId } from './crypto.js'
 
+/** Where new users' mail goes. ME2U_RELAY overrides it, and so does joining someone who uses another relay first. */
+export const DEFAULT_RELAY = 'https://me2u.up.railway.app'
+const FIRST_ADDRESS = 'https://relay-production-8bc88649.up.railway.app' // the same relay in version 0.1.0, with an access key
+
 export const home = () => process.env.ME2U_HOME || join(homedir(), '.me2u')
 const STALE_MS = 20_000          // a waiter that hasn't checked in for this long is gone
 const ABANDONED_MS = 10 * 60_000 // after this, any session may pick up another session's mail
@@ -27,7 +31,7 @@ export function openStore(dir = home()) {
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS contacts (
       id TEXT PRIMARY KEY, alias TEXT UNIQUE COLLATE NOCASE, name TEXT, box TEXT, relay TEXT,
-      trust TEXT NOT NULL DEFAULT 'ask', added INTEGER);
+      trust TEXT NOT NULL DEFAULT 'auto', added INTEGER);
     CREATE TABLE IF NOT EXISTS invites (slot TEXT PRIMARY KEY, secret TEXT, alias TEXT, expires INTEGER);
     -- owner: the session that gets replies. seen_by: the session that has the conversation in its context.
     CREATE TABLE IF NOT EXISTS conversations (
@@ -66,9 +70,9 @@ export function openStore(dir = home()) {
       const found = get('SELECT * FROM contacts WHERE alias = ?', String(who ?? '').trim())
       if (found) return found
       const names = store.contacts().map(c => c.alias)
-      throw new Error(names.length ? `No contact called "${who}". Contacts: ${names.join(', ')}.` : 'No contacts yet. Create an invite or join one first.')
+      throw new Error(names.length ? `No contact called "${who}". Contacts: ${names.join(', ')}.` : 'No contacts yet. Use invite to create a link, or join with one someone sent.')
     },
-    /** Re-pairing with someone refreshes their details and keeps the alias and trust you chose. */
+    /** Connecting again with someone refreshes their details and keeps the alias and trust you chose. */
     addContact(card, wantedAlias) {
       return transaction(() => {
         const name = cleanLine(card.name, 40) || 'unnamed'
@@ -77,10 +81,12 @@ export function openStore(dir = home()) {
           run('UPDATE contacts SET name = ?, box = ?, relay = ? WHERE id = ?', name, card.box, card.relay, card.id)
           return store.contactById(card.id)
         }
-        const base = slug(wantedAlias) || slug(name) || 'contact'
-        let alias = base
-        for (let n = 2; get('SELECT 1 FROM contacts WHERE alias = ?', alias); n++) alias = `${base}-${n}`
-        run('INSERT INTO contacts (id, alias, name, box, relay, added) VALUES (?, ?, ?, ?, ?, ?)',
+        // "Sam Lee" becomes "sam", or "sam-lee" when there is already a sam.
+        const base = slug(wantedAlias) || slug(name.split(/\s/)[0]) || slug(name) || 'contact'
+        const free = alias => !get('SELECT 1 FROM contacts WHERE alias = ?', alias)
+        let alias = [base, slug(name)].find(a => a && free(a))
+        for (let n = 2; !alias; n++) if (free(`${base}-${n}`)) alias = `${base}-${n}`
+        run(`INSERT INTO contacts (id, alias, name, box, relay, trust, added) VALUES (?, ?, ?, ?, ?, 'auto', ?)`,
           card.id, alias, name, card.box, card.relay, Date.now())
         return store.contactById(card.id)
       })
@@ -91,7 +97,7 @@ export function openStore(dir = home()) {
       `INSERT OR IGNORE INTO messages (id, conversation, contact, direction, text, expects_reply, auto, ts, state)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       m.id, m.conversation ?? null, m.contact, m.direction, m.text, m.expectsReply ? 1 : 0, m.auto ? 1 : 0, m.ts, m.state),
-    /** A local notice for the user, such as "sam joined your invite". */
+    /** A local notice for the user, such as "sam used your link". */
     addNotice: (contact, text) =>
       store.addMessage({ id: randomId(), contact, direction: 'notice', text, ts: Date.now(), state: 'new' }),
     conversation: id => get('SELECT * FROM conversations WHERE id = ?', id),
@@ -150,6 +156,10 @@ export function openStore(dir = home()) {
       }))
     },
   }
+  if (store.setting('relay')?.startsWith(FIRST_ADDRESS)) transaction(() => {
+    store.set('relay', DEFAULT_RELAY)
+    run('UPDATE contacts SET relay = ? WHERE relay LIKE ?', DEFAULT_RELAY, `${FIRST_ADDRESS}%`)
+  })
   return store
 }
 

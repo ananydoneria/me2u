@@ -1,10 +1,26 @@
-// Talks to relays on behalf of this user: pairing, sending, collecting.
+// Talks to relays on behalf of this user: connecting, sending, collecting.
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import * as crypto from './crypto.js'
-import { cleanLine } from './store.js'
+import { cleanLine, DEFAULT_RELAY } from './store.js'
 
 export const MAX_TEXT = 32_000
 const AUTO_PER_HOUR = 20
+
+/** What contacts see unless the user chooses otherwise: the name they use in git, else their account's. */
+export function defaultName() {
+  const git = file => /^\s*\[user\][^[]*?^\s*name\s*=\s*"?(.*?)"?\s*$/im.exec(readFileSync(join(homedir(), file), 'utf8'))?.[1]
+  const sources = [
+    () => git('.gitconfig'), () => git('.config/git/config'),
+    () => process.platform === 'darwin' && execFileSync('id', ['-F'], { encoding: 'utf8', timeout: 2000 }),
+    () => userInfo().username,
+  ]
+  for (const read of sources) try { const name = cleanLine(read() || '', 40); if (name) return name } catch {}
+  return 'someone'
+}
 
 /** "https://host[/path][#access-key]". Plain http is accepted only where it can't cross the internet. */
 export function parseRelay(relay) {
@@ -63,16 +79,9 @@ export function makeClient(store) {
     return out
   }
 
-  /** The name and relay to use, new or saved. Nothing is saved until the relay has answered: see `save`. */
-  function profile({ name, relay }) {
-    const saved = store.setting('relay')
-    const mine = { name: cleanLine(name, 40) || store.setting('name'), relay: relay ? parseRelay(relay).text : saved }
-    if (!mine.name) throw new Error('Ask the user what name their contacts should see, then pass it as my_name.')
-    if (!mine.relay) throw new Error('No relay is set. Ask the user for their relay address and pass it as relay.')
-    if (saved && saved !== mine.relay && store.contacts().length)
-      throw new Error(`Your contacts write to you at ${saved.split('#')[0]}. Changing the relay would cut them off, so leave relay out, or remove the contacts first.`)
-    return mine
-  }
+  const myName = name => cleanLine(name, 40) || store.setting('name') || defaultName()
+  const myRelay = otherwise => store.setting('relay') ?? parseRelay(process.env.ME2U_RELAY || otherwise).text
+  // Saved only once a relay has answered, so a failed first try leaves nothing behind.
   const save = mine => { store.set('name', mine.name); store.set('relay', mine.relay) }
   const safety = contact => crypto.safetyNumber({ id: myId, box: me.box.x }, contact)
 
@@ -85,7 +94,7 @@ export function makeClient(store) {
       parseRelay(card.relay)
       const contact = store.addContact(card, invite.alias)
       store.run('DELETE FROM invites WHERE slot = ?', item.id)
-      store.addNotice(contact.id, `${contact.alias} accepted your invite and is now a contact. Safety number: ${safety(contact)}`)
+      store.addNotice(contact.id, `${contact.alias} used your link, so you are now connected.`)
       return
     }
     const contact = store.contactById(item.sender)
@@ -121,34 +130,38 @@ export function makeClient(store) {
       return items.length
     },
 
-    async invite({ alias, ...details }) {
-      const mine = profile(details), { relay } = mine
+    async invite({ alias, name } = {}) {
+      const mine = { name: myName(name), relay: myRelay(DEFAULT_RELAY) }
       const secret = crypto.newInviteSecret(), slot = crypto.inviteSlot(secret)
-      const { expires } = await call(relay, 'POST', '/v1/invite', { slot, card: crypto.sealCard(me, secret, 'inviter', mine) })
+      const { expires } = await call(mine.relay, 'POST', '/v1/invite', { slot, card: crypto.sealCard(me, secret, 'inviter', mine) })
       save(mine)
       store.run('INSERT INTO invites VALUES (?, ?, ?, ?)', slot, secret, alias ?? null, expires)
-      return { code: crypto.encodeInvite(relay, secret), expires }
+      return { link: crypto.inviteLink(mine.relay, secret), expires, name: mine.name }
     },
 
-    async join({ code, alias, name }) {
-      const { relay, secret } = crypto.decodeInvite(code)
-      const mine = profile({ name, relay: store.setting('relay') ? undefined : relay })
-      const slot = crypto.inviteSlot(secret)
-      const { card: sealed } = await call(relay, 'GET', `/v1/invite?slot=${slot}`)
+    async join({ link, alias, name }) {
+      const { relay, secret } = crypto.readInviteLink(link), slot = crypto.inviteSlot(secret)
+      const before = store.contactById(store.setting(`joined:${slot}`) ?? '')
+      if (before) return { contact: before, name: store.setting('name') } // the same link again: nothing left to do
+      const mine = { name: myName(name), relay: myRelay(relay) }
+      const spent = err => { throw err.status === 404 ? new Error('This link has expired or was already used. Ask for a new one.') : err }
+      const { card: sealed } = await call(relay, 'GET', `/v1/invite?slot=${slot}`).catch(spent)
       const card = crypto.openCard(secret, 'inviter', sealed)
-      if (card.id === myId) throw new Error('This is your own invite. Send it to the person you want to talk to.')
+      if (card.id === myId) throw new Error('This is your own link. Send it to the person you want to connect with.')
       parseRelay(card.relay)
       const known = store.contactById(card.id)
       // Open our mailbox first: the inviter may write the moment they see us join.
       await call(mine.relay, 'POST', '/v1/allow', { sender: card.id, allow: true })
       try {
-        await call(relay, 'POST', '/v1/join', { slot, card: crypto.sealCard(me, secret, 'joiner', mine) })
+        await call(relay, 'POST', '/v1/join', { slot, card: crypto.sealCard(me, secret, 'joiner', mine) }).catch(spent)
       } catch (err) {
         if (!known) await call(mine.relay, 'POST', '/v1/allow', { sender: card.id, allow: false }).catch(() => {})
         throw err
       }
       save(mine)
-      return store.addContact(card, alias)
+      const contact = store.addContact(card, alias)
+      store.set(`joined:${slot}`, contact.id)
+      return { contact, name: mine.name }
     },
 
     /** Works offline too: mail from anyone who isn't a contact is dropped on arrival. */
@@ -175,7 +188,7 @@ export function makeClient(store) {
       store.run('UPDATE conversations SET owner = ?, seen_by = ?, hold_until = ? WHERE id = ?', owner, owner, Date.now() + holdMs, id)
       try { await call(contact.relay, 'POST', '/v1/send', env) } catch (err) {
         store.run('UPDATE conversations SET hold_until = 0 WHERE id = ?', id)
-        if (err.status === 403) throw new Error(`${contact.alias} is not accepting messages from you. They may have removed you; a new invite would reconnect you.`)
+        if (err.status === 403) throw new Error(`${contact.alias} is not accepting messages from you. They may have removed you; a new link would reconnect you.`)
         throw err
       }
       store.addMessage({ id: env.id, conversation: id, contact: contact.id, direction: 'out', text, expectsReply, auto, ts: env.ts, state: 'read' })

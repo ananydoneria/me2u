@@ -3,7 +3,8 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node", "args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/src/wait.js"], "asyncRewake": true, "timeout": 604800 }
+          { "type": "command", "command": "node", "args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/src/wait.js"], "asyncRewake": true, "timeout": 604800 },
+          { "type": "command", "command": "node --no-warnings -e \"require('node:sqlite')\" || echo \"me2u is installed but cannot start: it needs Node.js 22.13 or newer. If the user mentions me2u or gives you a me2u link, tell them so and offer to install or update Node.js. Claude Code has to be restarted afterwards.\"", "timeout": 20 }
         ]
       }
     ],
@@ -16,7 +17,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__plugin_me2u_me2u__(inbox|contacts|send_auto)$",
+        "matcher": "^mcp__plugin_me2u_me2u__(inbox|contacts|invite|join|send)$",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/src/allow.js"], "timeout": 10 }
         ]
