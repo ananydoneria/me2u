@@ -94,7 +94,7 @@ export function makeClient(store) {
       parseRelay(card.relay)
       const contact = store.addContact(card, invite.alias)
       store.run('DELETE FROM invites WHERE slot = ?', item.id)
-      store.addNotice(contact.id, `${contact.alias} used your link, so you are now connected.`)
+      store.addNotice(contact.id, `${contact.alias} used your link, so you are now connected. New messages from ${contact.alias} wait silently until the user asks for them, or says "listen for ${contact.alias} here" in the chat that should answer.`, invite.chat)
       return
     }
     const contact = store.contactById(item.sender)
@@ -130,12 +130,12 @@ export function makeClient(store) {
       return items.length
     },
 
-    async invite({ alias, name } = {}) {
+    async invite({ alias, name, chat } = {}) {
       const mine = { name: myName(name), relay: myRelay(DEFAULT_RELAY) }
       const secret = crypto.newInviteSecret(), slot = crypto.inviteSlot(secret)
       const { expires } = await call(mine.relay, 'POST', '/v1/invite', { slot, card: crypto.sealCard(me, secret, 'inviter', mine) })
       save(mine)
-      store.run('INSERT INTO invites VALUES (?, ?, ?, ?)', slot, secret, alias ?? null, expires)
+      store.run('INSERT INTO invites (slot, secret, alias, expires, chat) VALUES (?, ?, ?, ?, ?)', slot, secret, alias ?? null, expires, chat ?? null)
       return { link: crypto.inviteLink(mine.relay, secret), expires, name: mine.name }
     },
 
@@ -167,6 +167,7 @@ export function makeClient(store) {
     /** Works offline too: mail from anyone who isn't a contact is dropped on arrival. */
     async remove(contact) {
       store.run('DELETE FROM contacts WHERE id = ?', contact.id)
+      store.run('DELETE FROM listening WHERE contact = ?', contact.id)
       store.run(`UPDATE messages SET state = 'read' WHERE contact = ?`, contact.id)
       await call(store.setting('relay'), 'POST', '/v1/allow', { sender: contact.id, allow: false }).catch(() => {})
     },
@@ -184,7 +185,7 @@ export function makeClient(store) {
         throw new Error(`There is no conversation ${conversation} with ${contact.alias}. Leave it out to start a new one.`)
       const row = store.ensureConversation(id, contact.id, cleanLine(topic, 100), owner)
       const env = crypto.seal(me, contact, { conversation: id, topic: row.topic, text, expects_reply: expectsReply })
-      // Set before sending: a fast reply must find this session as the owner.
+      // Set before sending: a fast reply must find this chat as the owner.
       store.run('UPDATE conversations SET owner = ?, seen_by = ?, hold_until = ? WHERE id = ?', owner, owner, Date.now() + holdMs, id)
       try { await call(contact.relay, 'POST', '/v1/send', env) } catch (err) {
         store.run('UPDATE conversations SET hold_until = 0 WHERE id = ?', id)

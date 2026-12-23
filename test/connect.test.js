@@ -12,13 +12,23 @@ test('a link is all it takes: no relay, name or approval mode to set up', async 
   const { ann, a, b, invited, joined, notices } = await connect(w, relay)
   assert.match(invited.link, /^http:\/\/127\.0\.0\.1:\d+\/join#[0-9a-f]{32}\.private-relay$/)
   assert.deepEqual([joined.connected_to, joined.calls_themselves, joined.they_see_you_as, joined.trust], ['ann', 'Ann Lee', 'Bob Stone', 'auto'])
-  assert.deepEqual(notices, ['bob used your link, so you are now connected.'])
+  assert.match(notices[0], /^bob used your link, so you are now connected\./)
   const [[bob], [annForBob]] = (await Promise.all([a, b].map(x => x.call('contacts')))).map(x => x.contacts)
   assert.deepEqual([bob.name, bob.trust], ['bob', 'auto'])
   assert.equal(bob.safety_number, annForBob.safety_number)
   assert.equal((await b.call('join', { link: invited.link })).connected_to, 'ann', 'pasting the link twice is harmless')
   assert.ok((await b.call('invite', { contact_name: 'Cat' })).link.startsWith(relay.split('#')[0]), 'whoever joined can invite others')
   assert.equal(statSync(join(ann.dir, 'me2u.db')).mode & 0o777, 0o600)
+})
+
+test('only the chat that made a link hears that it was used', async t => {
+  const w = world(t), relay = await w.relay(), [ann, bob] = ['ann', 'bob'].map(w.person)
+  const inviting = w.session(), { link } = await w.mcp(ann, inviting, { ME2U_RELAY: relay }).call('invite')
+  const waiting = w.waiter(ann, inviting)
+  assert.equal((await w.waiter(ann, w.session()).exit).code, 0, 'nothing runs in another chat')
+  assert.equal(await waiting.within(700), 'still waiting')
+  await bob.client.join({ link, name: 'Bob' })
+  assert.deepEqual(await waiting.exit, { code: 2, stderr: 'me2u: 1 new message from bob. Read with the me2u inbox tool.\n' })
 })
 
 test('one terminal command adds the plugin and connects, and a bad link changes nothing', async t => {

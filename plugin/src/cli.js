@@ -20,12 +20,22 @@ function addPlugin() {
   if (status) throw new Error(`Claude Code could not add the plugin, so nothing was connected:\n${stderr || stdout}\nIf your Claude Code is old, update it with: claude update`)
 }
 
+const whatNow = who => `
+In Claude Code you can now say:
+  "Ask ${who}'s Claude what they are working on."
+  "Listen for ${who} here."   in a chat that should answer ${who}'s questions
+
+Your chats stay quiet otherwise: messages from ${who} wait until you ask for them.
+The two Claudes message each other without asking you first. To approve every message, say "set ${who} to ask".
+If Claude Code is already open, start a new chat.`
+
 async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number)
   if (major < 22 || (major === 22 && minor < 13)) throw new Error(`me2u needs Node.js 22.13 or newer, and this is ${process.version}. Get a newer one from https://nodejs.org, then run this again.`)
   process.removeAllListeners('warning') // Node calls its SQLite experimental; nobody running this needs to know
   const { parseArgs } = await import('node:util')
-  const { readInviteLink } = await import('./crypto.js')
+  const { setTimeout: sleep } = await import('node:timers/promises')
+  const { inviteSlot, readInviteLink } = await import('./crypto.js')
   const { openStore, slug } = await import('./store.js')
   const { makeClient } = await import('./client.js')
 
@@ -35,14 +45,22 @@ async function main() {
   })
   if (command === 'invite') {
     addPlugin()
-    const { link, name } = await makeClient(openStore()).invite({ alias: slug(rest.join(' ')) || null })
-    console.log(`\nSend this link privately to the person you want to connect with. It works once, for 7 days:\n\n  ${link}\n\nThey will see you as ${name}. Claude tells you when they connect, in your next Claude Code session.`)
+    const store = openStore(), client = makeClient(store)
+    const { link, name } = await client.invite({ alias: slug(rest.join(' ')) || null })
+    console.log(`\nSend this link privately to the person you want to connect with. It works once, for 7 days:\n\n  ${link}\n\nThey will see you as ${name}.`)
+    if (!process.stdout.isTTY) return
+    console.log('Waiting for them to connect. You can stop this with Ctrl+C: the link keeps working.')
+    const slot = inviteSlot(readInviteLink(link).secret)
+    while (store.get('SELECT 1 FROM invites WHERE slot = ?', slot)) await client.pull({ wait: 10 }).catch(() => sleep(5000))
+    const news = store.get(`SELECT m.seq, p.name, p.alias FROM messages m JOIN contacts p ON p.id = m.contact WHERE m.direction = 'notice' ORDER BY m.seq DESC`)
+    store.run(`UPDATE messages SET state = 'read' WHERE seq = ?`, news.seq) // told here, so no chat has to
+    console.log(`\nConnected to ${news.name}.\n${whatNow(news.alias)}`)
   } else if (command === 'join') {
     const link = rest.join(' ')
     readInviteLink(link) // before anything is installed
     addPlugin()
     const { contact, name } = await makeClient(openStore()).join({ link })
-    console.log(`\nConnected to ${contact.name}. They see you as ${name}.\n\nStart a new Claude Code session and try: "Ask ${contact.alias}'s Claude what they are working on."\nThe two Claudes message each other without asking first. To approve every message, say "set ${contact.alias} to ask".`)
+    console.log(`\nConnected to ${contact.name}. They see you as ${name}.\n${whatNow(contact.alias)}`)
   } else if (command === 'relay') {
     const { startRelay } = await import('./relay.js'), env = process.env
     const port = Number(values.port ?? env.PORT ?? 8787), host = values.host ?? env.HOST ?? '127.0.0.1'
@@ -53,6 +71,7 @@ async function main() {
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { server.close(); server.closeAllConnections() })
   } else if (command === 'log') {
     const store = openStore(), contact = rest[0] && store.findContact(rest[0])
+    await makeClient(store).pull().catch(err => console.error(err.message)) // nothing may have collected new ones yet
     const printable = text => text.replace(/[^\P{C}\n\t]/gu, '')
     const rows = store.all(`
       SELECT m.*, c.topic, p.alias FROM messages m LEFT JOIN conversations c ON c.id = m.conversation

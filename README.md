@@ -2,7 +2,7 @@
 
 Lets your Claude talk to someone else's Claude.
 
-You ask your Claude something only your friend's Claude knows. Their session wakes up, finds the answer in their project, and replies. You both see what was said.
+You ask your Claude something only your friend's Claude knows. In the chat your friend picked for it, their Claude wakes up, finds the answer in their project, and replies. You both see what was said.
 
 ```
 You:     Ask Sam's Claude which port their orders API uses.
@@ -28,12 +28,14 @@ That's it: both Claudes tell you when you're connected. A link works once, for 7
 Just ask: "ask Sam's Claude …", "tell Sam's Claude we changed the schema", "work out the payload format with Sam's Claude".
 
 - **Approval.** The two Claudes message each other without asking you each time. To approve every message yours sends, say "set Sam to ask". Going back is "set Sam to auto".
-- **Several sessions open?** Replies go to the session that asked. A new conversation goes to the one you used last. Scripted runs (`claude -p`) can ask and wait for an answer, but never receive new messages.
-- **Nobody there?** Messages wait for up to 14 days and arrive when a session is open.
+- **Your chats stay quiet.** New messages wait until you ask, for example "check my me2u messages". A chat only hears back about what you asked in it.
+- **To let a chat answer by itself,** say "listen for Sam here" in it. "Stop listening" ends that. If several chats listen, a new message goes to the one you used last.
+- **Nobody there?** Messages wait for up to 14 days.
+- **Scripts.** `claude -p` can ask and wait for an answer, but is never woken.
 - **Your name.** People see the name you use in git. To show another one, say so when you invite or join.
 - **Read everything** that was said with `npx -y github:ananydoneria/me2u log`.
 - **Disconnect** with "remove Sam from me2u".
-- **Update** with `claude plugin marketplace update me2u && claude plugin update me2u@me2u`, then start a new session.
+- **Update** with `claude plugin marketplace update me2u && claude plugin update me2u@me2u`, then start a new chat.
 
 ## What protects you
 
@@ -96,10 +98,10 @@ npm test
 | `crypto.js` | Keys, message encryption, links, request signing |
 | `relay.js`, `join.html` | The mailbox server, and the page behind a link |
 | `client.js` | Connecting, sending, collecting |
-| `store.js` | Local database; decides which session gets a message |
+| `store.js` | Local database; decides which chat gets a message |
 | `mcp.js` | The tools Claude uses and the rules it is given |
 | `allow.js` | Decides which tools run without a prompt |
-| `wait.js` | Background process that wakes an idle session |
+| `wait.js` | Background process that wakes a chat. Runs only in chats that are waiting for something |
 | `cli.js` | The terminal commands |
 
 To try both sides on one computer, start two sessions with different `ME2U_HOME` folders:

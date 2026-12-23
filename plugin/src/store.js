@@ -1,4 +1,4 @@
-// Local state in ~/.me2u, shared by every Claude session on this machine through SQLite.
+// Local state in ~/.me2u, shared by every Claude chat on this machine through SQLite.
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -11,14 +11,18 @@ const FIRST_ADDRESS = 'https://relay-production-8bc88649.up.railway.app' // the 
 
 export const home = () => process.env.ME2U_HOME || join(homedir(), '.me2u')
 const STALE_MS = 20_000          // a waiter that hasn't checked in for this long is gone
-const ABANDONED_MS = 10 * 60_000 // after this, any session may pick up another session's mail
+const ABANDONED_MS = 10 * 60_000 // after this, another chat may pick up a chat's mail
+const FOLLOW_UP_MS = 30 * 60_000 // an answer may come in parts: "let me check", and then the real one
+const DAY = 86_400_000
 
-/** The Claude process this code runs under. Hooks get CLAUDE_PID; MCP servers are direct children. */
-export const currentSession = () => ({
-  pid: Number(process.env.CLAUDE_PID) || process.ppid,
-  // Scripted runs (claude -p) may get replies to what they sent, but never someone's new conversation.
-  headless: /^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') && !process.env.ME2U_LISTEN,
-})
+/** The Claude process this code runs under, and the chat it is showing. The chat's id survives restarts; the process doesn't. */
+export const currentSession = () => {
+  const pid = Number(process.env.CLAUDE_PID) || process.ppid // hooks get CLAUDE_PID; MCP servers are direct children
+  return {
+    pid, chat: process.env.CLAUDE_CODE_SESSION_ID || `process ${pid}`,
+    headless: /^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') && !process.env.ME2U_LISTEN, // a scripted run (claude -p)
+  }
+}
 const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
 export function openStore(dir = home()) {
@@ -33,15 +37,17 @@ export function openStore(dir = home()) {
       id TEXT PRIMARY KEY, alias TEXT UNIQUE COLLATE NOCASE, name TEXT, box TEXT, relay TEXT,
       trust TEXT NOT NULL DEFAULT 'auto', added INTEGER);
     CREATE TABLE IF NOT EXISTS invites (slot TEXT PRIMARY KEY, secret TEXT, alias TEXT, expires INTEGER);
-    -- owner: the session that gets replies. seen_by: the session that has the conversation in its context.
+    -- owner: the chat that gets replies. seen_by: the chat that has the conversation in its context.
     CREATE TABLE IF NOT EXISTS conversations (
-      id TEXT PRIMARY KEY, contact TEXT, topic TEXT, owner INTEGER, seen_by INTEGER, hold_until INTEGER DEFAULT 0);
-    -- state: new -> announced (a session was woken for it) -> read
+      id TEXT PRIMARY KEY, contact TEXT, topic TEXT, owner, seen_by, hold_until INTEGER DEFAULT 0);
+    -- state: new -> announced (a chat was woken for it) -> read
     CREATE TABLE IF NOT EXISTS messages (
       seq INTEGER PRIMARY KEY, id TEXT, conversation TEXT, contact TEXT, direction TEXT, text TEXT,
       expects_reply INTEGER, auto INTEGER DEFAULT 0, ts INTEGER, state TEXT, UNIQUE (contact, id));
-    CREATE TABLE IF NOT EXISTS sessions (
-      pid INTEGER PRIMARY KEY, last_active INTEGER, headless INTEGER, waiter INTEGER, beat INTEGER DEFAULT 0);
+    -- waiter: the process that listens for this chat, if any. beat: when it last checked in.
+    CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, pid INTEGER, used INTEGER, waiter INTEGER, beat INTEGER DEFAULT 0);
+    -- Whose new messages a chat receives, because its user asked for them there. contact '*' is everyone.
+    CREATE TABLE IF NOT EXISTS listening (chat TEXT, contact TEXT, PRIMARY KEY (chat, contact));
   `)
   const run = (text, ...args) => Number(db.prepare(text).run(...args).changes)
   const get = (text, ...args) => db.prepare(text).get(...args)
@@ -98,8 +104,11 @@ export function openStore(dir = home()) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       m.id, m.conversation ?? null, m.contact, m.direction, m.text, m.expectsReply ? 1 : 0, m.auto ? 1 : 0, m.ts, m.state),
     /** A local notice for the user, such as "sam used your link". */
-    addNotice: (contact, text) =>
-      store.addMessage({ id: randomId(), contact, direction: 'notice', text, ts: Date.now(), state: 'new' }),
+    addNotice(contact, text, chat) {
+      const id = randomId()
+      store.ensureConversation(id, contact, null, chat) // which is what routes it to that chat
+      store.addMessage({ id, conversation: id, contact, direction: 'notice', text, ts: Date.now(), state: 'new' })
+    },
     conversation: id => get('SELECT * FROM conversations WHERE id = ?', id),
     ensureConversation(id, contact, topic, owner = null) {
       run('INSERT OR IGNORE INTO conversations (id, contact, topic, owner) VALUES (?, ?, ?, ?)', id, contact, topic ?? null, owner)
@@ -109,53 +118,98 @@ export function openStore(dir = home()) {
       return row
     },
 
-    // --- which session gets which message ---
-    touchSession: ({ pid, headless }) => run(
-      `INSERT INTO sessions (pid, last_active, headless) VALUES (?, ?, ?)
-       ON CONFLICT (pid) DO UPDATE SET last_active = excluded.last_active, headless = excluded.headless`,
-      pid, Date.now(), headless ? 1 : 0),
-    claimWaiter: (pid, waiter) => run(
-      'UPDATE sessions SET waiter = ?, beat = ? WHERE pid = ? AND (waiter IS NULL OR beat < ?)',
-      waiter, Date.now(), pid, Date.now() - STALE_MS) === 1,
-    beat: (pid, waiter) => run('UPDATE sessions SET beat = ? WHERE pid = ? AND waiter = ?', Date.now(), pid, waiter) === 1,
-    releaseWaiter: (pid, waiter) => run('UPDATE sessions SET waiter = NULL, beat = 0 WHERE pid = ? AND waiter = ?', pid, waiter),
-    dropDeadSessions() {
-      for (const { pid } of all('SELECT pid FROM sessions')) if (!alive(pid)) run('DELETE FROM sessions WHERE pid = ?', pid)
-    },
+    // --- which chat gets which message ---
+    // Chats are quiet. A chat is only woken for answers to what was asked in it, for news about links made in it,
+    // and for new messages if its user told it to listen.
+
+    /** Notes that a chat is open and in use. /clear starts another chat in the same process. */
+    enter: ({ chat, pid }) => transaction(() => {
+      run(`INSERT INTO chats (id, pid, used) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET
+           used = excluded.used, waiter = CASE WHEN pid = excluded.pid THEN waiter END, pid = excluded.pid`, chat, pid, Date.now())
+      run('DELETE FROM chats WHERE used < ?', Date.now() - 60 * DAY)
+      run('DELETE FROM listening WHERE chat NOT IN (SELECT id FROM chats)')
+      run('UPDATE conversations SET owner = ? WHERE owner = ?', chat, pid) // versions before 0.3.0 knew chats by their process
+    }),
+    /** The chat a process is showing now. An MCP server keeps the id it was started with, so ask the hooks' latest entry. */
+    chatIn: ({ chat, pid }) => get('SELECT id FROM chats WHERE pid = ? ORDER BY used DESC LIMIT 1', pid)?.id ?? chat,
+
+    claimWaiter: (chat, waiter) => run(
+      'UPDATE chats SET waiter = ?, beat = ? WHERE id = ? AND (waiter IS NULL OR beat < ?)',
+      waiter, Date.now(), chat, Date.now() - STALE_MS) === 1,
+    beat: (chat, waiter) => run('UPDATE chats SET beat = ? WHERE id = ? AND waiter = ?', Date.now(), chat, waiter) === 1,
+    releaseWaiter: (chat, waiter) => run('UPDATE chats SET waiter = NULL, beat = 0 WHERE id = ? AND waiter = ?', chat, waiter),
 
     /**
-     * Unread mail this session should handle: replies to conversations it owns, plus anything unowned if this
-     * is the session its user touched last. `reading` is an explicit look at the inbox, which also returns mail
-     * that was already announced here.
+     * Turns new messages in a chat on or off, for one contact or (without one) for everyone. Off means silent: answers
+     * still on their way no longer wake it either, and wait with the rest.
      */
-    unreadFor(pid, { reading = false } = {}) {
-      store.dropDeadSessions()
+    listen(chat, on, contact = '*') {
+      transaction(() => {
+        if (on) {
+          if (contact === '*') run('DELETE FROM listening WHERE chat = ?', chat)
+          run('INSERT OR IGNORE INTO listening VALUES (?, ?)', chat, contact)
+          return
+        }
+        const others = contact === '*' ? [] : store.contacts().map(c => c.id).filter(id => id !== contact && store.listensTo(chat, id))
+        run('DELETE FROM listening WHERE chat = ?', chat)
+        for (const id of others) run('INSERT INTO listening VALUES (?, ?)', chat, id)
+        run(`UPDATE conversations SET owner = NULL WHERE owner = ? AND ? IN ('*', contact)`, chat, contact)
+        if (contact === '*') run('UPDATE invites SET chat = NULL WHERE chat = ?', chat)
+      })
+    },
+    listensTo: (chat, contact) => Boolean(get(`SELECT 1 FROM listening WHERE chat = ? AND contact IN ('*', ?)`, chat, contact)),
+    /** Whether anything can still arrive that this chat should be woken for. If not, nothing runs for it. */
+    expecting: chat => Boolean(
+      get('SELECT 1 FROM listening WHERE chat = ?', chat) ??
+      get('SELECT 1 FROM invites WHERE chat = ? AND expires > ?', chat, Date.now()) ??
+      get(`SELECT 1 FROM messages q JOIN conversations c ON c.id = q.conversation JOIN contacts p ON p.id = q.contact
+           WHERE c.owner = ? AND q.direction = 'out' AND q.expects_reply = 1 AND q.ts > ? AND NOT EXISTS
+           (SELECT 1 FROM messages r WHERE r.conversation = q.conversation AND r.direction = 'in' AND r.seq > q.seq AND r.ts < ?)`,
+        chat, Date.now() - 14 * DAY, Date.now() - FOLLOW_UP_MS)),
+
+    /**
+     * Unread mail for a chat. Without options: what to wake it for. `reading`: what its inbox shows, which includes mail
+     * it was already woken for. `everything`: also what no chat was told about, for when the user asks for their messages.
+     */
+    unreadFor(chat, { reading = false, everything = false } = {}) {
       const now = Date.now()
-      const live = new Set(all('SELECT pid FROM sessions').map(s => s.pid))
-      const listening = all('SELECT pid FROM sessions WHERE headless = 0 AND beat > ? ORDER BY last_active DESC', now - STALE_MS)
-      const isFrontSession = listening[0]?.pid === pid
+      const open = new Set(all('SELECT id, pid, max(used) FROM chats GROUP BY pid').filter(c => alive(c.pid)).map(c => c.id))
+      const listeners = all('SELECT l.contact, c.id FROM listening l JOIN chats c ON c.id = l.chat WHERE c.beat > ? ORDER BY c.used DESC', now - STALE_MS)
+      // awaited: news about a link, or an answer to a question asked in the conversation's chat.
       return all(`
-        SELECT m.*, c.owner, c.seen_by, c.hold_until, c.topic, p.alias FROM messages m
-        LEFT JOIN conversations c ON c.id = m.conversation LEFT JOIN contacts p ON p.id = m.contact
-        WHERE m.state IN ('new', 'announced') AND m.direction != 'out' ORDER BY m.seq`
+        SELECT m.*, c.owner, c.seen_by, c.hold_until, c.topic, p.alias, m.direction = 'notice' OR EXISTS (
+          SELECT 1 FROM messages q WHERE q.conversation = m.conversation AND q.direction = 'out' AND q.expects_reply = 1 AND q.seq < m.seq
+          AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation = q.conversation AND r.direction = 'in'
+            AND r.seq > q.seq AND r.seq < m.seq AND r.ts < m.ts - ?)) awaited
+        FROM messages m LEFT JOIN conversations c ON c.id = m.conversation LEFT JOIN contacts p ON p.id = m.contact
+        WHERE m.state IN ('new', 'announced') AND m.direction != 'out' ORDER BY m.seq`, FOLLOW_UP_MS
       ).filter(m => {
         if (m.hold_until > now && !reading) return false // a send() call is waiting for exactly this
-        const ownerGone = !live.has(m.owner) || now - m.ts > ABANDONED_MS
-        if (m.owner === pid) return reading || m.state === 'new'
-        if (m.owner !== null && !ownerGone) return false
-        if (reading) return true
-        return isFrontSession && (m.state === 'new' || (m.owner !== null && !live.has(m.owner)))
+        const mine = m.owner === chat
+        if (mine && reading) return true
+        if (mine && m.awaited) return m.state === 'new'
+        // Another open chat asked for this, or listens and knows the conversation. Leave it to that one for a while.
+        if (!mine && open.has(m.owner) && (m.awaited || store.listensTo(m.owner, m.contact)) && now - m.ts < ABANDONED_MS) return false
+        if (reading) return everything || store.listensTo(chat, m.contact)
+        // Of several chats that listen, it goes to the one that knows the conversation, else to the one used last.
+        const inLine = listeners.filter(l => ['*', m.contact].includes(l.contact)).map(l => l.id)
+        return (inLine.includes(m.owner) ? m.owner : inLine[0]) === chat && (m.state === 'new' || (m.owner !== null && !open.has(m.owner)))
       })
     },
     /** Marks messages and takes over their conversations. Returns only those this caller actually won. */
-    claim(pid, messages, state) {
+    claim(chat, messages, state) {
       return transaction(() => messages.filter(m => {
         const won = run(`UPDATE messages SET state = ? WHERE seq = ? AND state = ?`, state, m.seq, m.state) === 1
-        if (won && m.conversation) run('UPDATE conversations SET owner = ? WHERE id = ?', pid, m.conversation)
+        if (won && m.conversation) run('UPDATE conversations SET owner = ? WHERE id = ?', chat, m.conversation)
         return won
       }))
     },
   }
+  if (!all('PRAGMA table_info(invites)').some(c => c.name === 'chat')) transaction(() => {
+    run('ALTER TABLE invites ADD COLUMN chat TEXT') // the chat to tell when the link is used
+    // Versions before 0.3.0 listened in every chat. Their listeners stop by themselves once they lose their place.
+    if (get(`SELECT 1 FROM sqlite_master WHERE name = 'sessions'`)) run('UPDATE sessions SET waiter = NULL')
+  })
   if (store.setting('relay')?.startsWith(FIRST_ADDRESS)) transaction(() => {
     store.set('relay', DEFAULT_RELAY)
     run('UPDATE contacts SET relay = ? WHERE relay LIKE ?', DEFAULT_RELAY, `${FIRST_ADDRESS}%`)

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
@@ -32,15 +33,15 @@ export function world(t) {
       await b.client.join({ link, name: b.name })
       await a.client.pull()
     },
-    /** A stand-in for a Claude process: long-lived, and the pid that hooks and MCP servers report. */
-    session() {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+    /** A stand-in for a Claude process showing one chat. Pass a chat's id to reopen it in a new process. */
+    session(chat = randomUUID()) {
+      const child = Object.assign(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']), { chat })
       cleanups.push(() => child.kill('SIGKILL'))
       return child
     },
     mcp(person, session, env = {}) {
       const child = spawn(process.execPath, [...NODE, src('mcp.js')], {
-        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', HOME: person.dir, ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), ...env }, stdio: ['pipe', 'pipe', 'inherit'],
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', HOME: person.dir, ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env }, stdio: ['pipe', 'pipe', 'inherit'],
       })
       cleanups.push(() => child.kill('SIGKILL'))
       const pending = new Map()
@@ -67,7 +68,7 @@ export function world(t) {
     },
     waiter(person, session, env = {}) {
       const child = spawn(process.execPath, [...NODE, src('wait.js')], {
-        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), ...env },
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env },
       })
       cleanups.push(() => child.kill('SIGKILL'))
       let stderr = ''

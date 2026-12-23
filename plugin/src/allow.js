@@ -1,6 +1,7 @@
 // PreToolUse hook: which me2u tools run without a permission prompt.
 //
-// Reading your own mail needs none, nor does making a link, which does nothing until you give it to someone.
+// Reading your own mail needs none, nor does choosing where it arrives, nor making a link, which does nothing until you
+// give it to someone.
 // Sending needs none either: the send tool itself refuses unless that contact is set to "auto".
 // Joining lets someone write to your Claude, so it skips the prompt only for a link in a short message you typed.
 // A link Claude came across anywhere else (a web page, a file, a contact, another session) always asks you.
