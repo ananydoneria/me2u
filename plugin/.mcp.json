@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "me2u": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/src/mcp.js"]
+    }
+  }
+}
