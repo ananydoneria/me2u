@@ -83,7 +83,7 @@ ME2U_RELAY_KEY=pick-a-long-random-key node plugin/src/cli.js relay --host 0.0.0.
 | Setting | |
 |---|---|
 | `ME2U_RELAY_KEY` | Letters, digits, `-` and `_`. Without it, anyone who knows the address can use the server, within fair-use limits |
-| `ME2U_IP_HEADER` | Behind a proxy: the header with the visitor's address, so those limits apply per visitor. Set by itself on Railway |
+| `ME2U_IP_HEADER` | Behind a proxy: the header with the visitor's address, so those limits apply per visitor. Set by itself on Railway. To check it, open `/healthz`: it should show your own address |
 
 ## Development
 

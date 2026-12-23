@@ -196,7 +196,7 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
   async function handle(req, url) {
     const from = network(ipHeader && req.headers[ipHeader] || req.socket.remoteAddress)
     spend('requests', from)
-    if (req.method === 'GET' && url.pathname === '/healthz') return { ok: true }
+    if (req.method === 'GET' && url.pathname === '/healthz') return { ok: true, your_address: from }
     const route = routes[`${req.method} ${url.pathname}`]
     if (!route) throw new HttpError(404, 'not found')
     if (key && !sameSecret(req.headers['x-me2u-key'] ?? '', key)) throw new HttpError(401, 'this relay needs an access key')
