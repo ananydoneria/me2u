@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
-import { sameSecret, verifyRequest } from './crypto.js'
+import { sameSecret, verifyRequest } from '../plugin/src/crypto.js'
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, MB = 2 ** 20
 export const LIMITS = {

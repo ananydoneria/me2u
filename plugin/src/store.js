@@ -5,14 +5,15 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { newIdentity, randomId } from './crypto.js'
 
-/** Where new users' mail goes. ME2U_RELAY overrides it, and so does joining someone who uses another relay first. */
+/** The server me2u uses unless the user sets ME2U_RELAY. */
 export const DEFAULT_RELAY = 'https://me2u.up.railway.app'
-const FIRST_ADDRESS = 'https://relay-production-8bc88649.up.railway.app' // the same relay in version 0.1.0, with an access key
 
 export const home = () => process.env.ME2U_HOME || join(homedir(), '.me2u')
 const STALE_MS = 20_000          // a waiter that hasn't checked in for this long is gone
 const ABANDONED_MS = 10 * 60_000 // after this, another chat may pick up a chat's mail
 const FOLLOW_UP_MS = 30 * 60_000 // an answer may come in parts: "let me check", and then the real one
+const LONGEST_PAUSE = 120        // minutes between two auto-checks
+const MOST_TRIES = 7             // Claude Code stops waking a chat after 8 failed wake-ups in a row
 const DAY = 86_400_000
 
 /** The Claude process this code runs under, and the chat it is showing. The chat's id survives restarts; the process doesn't. */
@@ -40,7 +41,8 @@ export function openStore(dir = home()) {
     -- owner: the chat that gets replies. seen_by: the chat that has the conversation in its context.
     CREATE TABLE IF NOT EXISTS conversations (
       id TEXT PRIMARY KEY, contact TEXT, topic TEXT, owner, seen_by, hold_until INTEGER DEFAULT 0);
-    -- state: new -> announced (a chat was woken for it) -> read
+    -- state: new -> announced (a chat was woken for it) -> reading (Claude has it) -> read (that turn is over)
+    -- or, if the turn failed before it was over: reading -> unfinished, and from there announced again
     CREATE TABLE IF NOT EXISTS messages (
       seq INTEGER PRIMARY KEY, id TEXT, conversation TEXT, contact TEXT, direction TEXT, text TEXT,
       expects_reply INTEGER, auto INTEGER DEFAULT 0, ts INTEGER, state TEXT, UNIQUE (contact, id));
@@ -118,12 +120,67 @@ export function openStore(dir = home()) {
       return row
     },
 
+    // --- messages a chat was woken for but has not finished with ---
+    // Claude's turn can fail halfway: the computer goes to sleep, the connection drops, a usage limit is reached.
+    // Then the chat is told again: right after the computer wakes up, as soon as Claude works again, or at the next auto-check.
+    open: chat => all(`SELECT m.*, p.alias FROM messages m JOIN conversations c ON c.id = m.conversation LEFT JOIN contacts p ON p.id = m.contact
+      WHERE c.owner = ? AND m.state IN ('announced', 'unfinished') AND m.direction != 'out' ORDER BY m.seq`, chat),
+    /** Claude's turn in this chat is over, either properly or because it failed. */
+    turnOver: (chat, failed) => transaction(() => {
+      run(`UPDATE messages SET state = ? WHERE state = 'reading' AND conversation IN (SELECT id FROM conversations WHERE owner = ?)`, failed ? 'unfinished' : 'read', chat)
+      if (failed) run('UPDATE chats SET failed = 1 WHERE id = ?', chat)
+      else if (!store.open(chat).length || get('SELECT failed FROM chats WHERE id = ?', chat)?.failed) run('UPDATE chats SET failed = 0, tries = 0, told = 0 WHERE id = ?', chat)
+    }),
+    /**
+     * Takes what a chat should be told now. New messages at once. Open ones when the auto-check is due: after `every` minutes,
+     * then twice that, and so on up to two hours (after a failed turn, there is one quick try before that); or right away if
+     * the computer just `awoke`. While Claude's turns fail, new messages wait for that as well, so that Claude Code does not
+     * give up on the chat. With `every` 0, nothing is told twice.
+     */
+    tell(chat, { every, awoke = false }) {
+      const { told, tries, failed } = get('SELECT told, tries, failed FROM chats WHERE id = ?', chat)
+      const step = tries - (failed ? 2 : 1)
+      const pause = (step < 0 ? Math.min(every, 1) : Math.min(every * 2 ** step, LONGEST_PAUSE)) * 60_000
+      const again = every > 0 && tries < MOST_TRIES && (awoke || Date.now() - told >= pause)
+      const found = [...(again ? store.open(chat) : []), ...(failed && every > 0 && !again ? [] : store.unreadFor(chat))]
+      const taken = store.claim(chat, found, 'announced')
+      if (taken.length) run('UPDATE chats SET told = ?, tries = tries + 1 WHERE id = ?', Date.now(), chat)
+      return taken
+    },
+    canTellAgain: (chat, every) => every > 0 && get('SELECT tries FROM chats WHERE id = ?', chat).tries < MOST_TRIES && store.open(chat).length > 0,
+
+    // --- linked chats ---
+    // A project link joins one chat here with one chat of a contact. Their conversation belongs to that chat (its owner) and to
+    // no other: it is woken for every message in it, and other chats leave them alone.
+    link({ id, contact, project, chat }) {
+      transaction(() => {
+        store.ensureConversation(id, contact, project)
+        run('UPDATE conversations SET owner = NULL WHERE owner = ? AND contact = ? AND project IS NOT NULL', chat, contact) // one per person
+        run('UPDATE conversations SET project = ?, owner = ? WHERE id = ?', project, chat, id)
+      })
+    },
+    linkedWith: (chat, contact) => get('SELECT * FROM conversations WHERE owner = ? AND contact = ? AND project IS NOT NULL', chat, contact),
+    projects: () => all(`SELECT c.id, c.project, c.owner, c.contact, p.alias, (SELECT count(*) FROM messages m WHERE m.conversation = c.id
+      AND m.direction = 'in' AND m.state NOT IN ('reading', 'read')) waiting FROM conversations c JOIN contacts p ON p.id = c.contact
+      WHERE c.project IS NOT NULL ORDER BY c.project`),
+    findProject(name, contact) {
+      const wanted = String(name).trim().toLowerCase(), found = store.projects().filter(p => p.project.toLowerCase() === wanted && (!contact || p.contact === contact))
+      if (found.length === 1) return found[0]
+      const list = store.projects().map(p => `"${p.project}" with ${p.alias}`).join(', ')
+      throw new Error(found.length ? `There are several projects called "${name}". Say with whom.` : list ? `There is no project called "${name}". Projects: ${list}.` : 'No chats are linked yet. Use invite with a project to link this chat with one of someone else\'s.')
+    },
+
     // --- which chat gets which message ---
-    // Chats are quiet. A chat is only woken for answers to what was asked in it, for news about links made in it,
-    // and for new messages if its user told it to listen.
+    // Chats are quiet. A chat is only woken for answers to what was asked in it, for news about links made in it, for what
+    // the chat it is linked with sends, and for new messages if its user told it to listen.
 
     /** Notes that a chat is open and in use. /clear starts another chat in the same process. */
     enter: ({ chat, pid }) => transaction(() => {
+      const before = get('SELECT pid FROM chats WHERE id = ?', chat)?.pid
+      if (before && before !== pid && !alive(before)) { // reopened: what Claude was doing when the chat closed is not going to finish
+        run(`UPDATE messages SET state = 'unfinished' WHERE state = 'reading' AND conversation IN (SELECT id FROM conversations WHERE owner = ?)`, chat)
+        run('UPDATE chats SET failed = 0, tries = 0, told = 0 WHERE id = ?', chat)
+      }
       run(`INSERT INTO chats (id, pid, used) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET
            used = excluded.used, waiter = CASE WHEN pid = excluded.pid THEN waiter END, pid = excluded.pid`, chat, pid, Date.now())
       run('DELETE FROM chats WHERE used < ?', Date.now() - 60 * DAY)
@@ -157,11 +214,13 @@ export function openStore(dir = home()) {
         if (contact === '*') run('UPDATE invites SET chat = NULL WHERE chat = ?', chat)
       })
     },
+    openChats: () => new Set(all('SELECT id, pid, max(used) FROM chats GROUP BY pid').filter(c => alive(c.pid)).map(c => c.id)),
     listensTo: (chat, contact) => Boolean(get(`SELECT 1 FROM listening WHERE chat = ? AND contact IN ('*', ?)`, chat, contact)),
     /** Whether anything can still arrive that this chat should be woken for. If not, nothing runs for it. */
     expecting: chat => Boolean(
       get('SELECT 1 FROM listening WHERE chat = ?', chat) ??
       get('SELECT 1 FROM invites WHERE chat = ? AND expires > ?', chat, Date.now()) ??
+      get('SELECT 1 FROM conversations WHERE owner = ? AND project IS NOT NULL', chat) ??
       get(`SELECT 1 FROM messages q JOIN conversations c ON c.id = q.conversation JOIN contacts p ON p.id = q.contact
            WHERE c.owner = ? AND q.direction = 'out' AND q.expects_reply = 1 AND q.ts > ? AND NOT EXISTS
            (SELECT 1 FROM messages r WHERE r.conversation = q.conversation AND r.direction = 'in' AND r.seq > q.seq AND r.ts < ?)`,
@@ -172,20 +231,20 @@ export function openStore(dir = home()) {
      * it was already woken for. `everything`: also what no chat was told about, for when the user asks for their messages.
      */
     unreadFor(chat, { reading = false, everything = false } = {}) {
-      const now = Date.now()
-      const open = new Set(all('SELECT id, pid, max(used) FROM chats GROUP BY pid').filter(c => alive(c.pid)).map(c => c.id))
+      const now = Date.now(), open = store.openChats()
       const listeners = all('SELECT l.contact, c.id FROM listening l JOIN chats c ON c.id = l.chat WHERE c.beat > ? ORDER BY c.used DESC', now - STALE_MS)
       // awaited: news about a link, or an answer to a question asked in the conversation's chat.
       return all(`
-        SELECT m.*, c.owner, c.seen_by, c.hold_until, c.topic, p.alias, m.direction = 'notice' OR EXISTS (
+        SELECT m.*, c.owner, c.seen_by, c.hold_until, c.topic, c.project, p.alias, m.direction = 'notice' OR EXISTS (
           SELECT 1 FROM messages q WHERE q.conversation = m.conversation AND q.direction = 'out' AND q.expects_reply = 1 AND q.seq < m.seq
           AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation = q.conversation AND r.direction = 'in'
             AND r.seq > q.seq AND r.seq < m.seq AND r.ts < m.ts - ?)) awaited
         FROM messages m LEFT JOIN conversations c ON c.id = m.conversation LEFT JOIN contacts p ON p.id = m.contact
-        WHERE m.state IN ('new', 'announced') AND m.direction != 'out' ORDER BY m.seq`, FOLLOW_UP_MS
+        WHERE m.state IN ('new', 'announced', 'unfinished') AND m.direction != 'out' ORDER BY m.seq`, FOLLOW_UP_MS
       ).filter(m => {
         if (m.hold_until > now && !reading) return false // a send() call is waiting for exactly this
         const mine = m.owner === chat
+        if (m.project) return mine && (reading || m.state === 'new')
         if (mine && reading) return true
         if (mine && m.awaited) return m.state === 'new'
         // Another open chat asked for this, or listens and knows the conversation. Leave it to that one for a while.
@@ -200,19 +259,28 @@ export function openStore(dir = home()) {
     claim(chat, messages, state) {
       return transaction(() => messages.filter(m => {
         const won = run(`UPDATE messages SET state = ? WHERE seq = ? AND state = ?`, state, m.seq, m.state) === 1
-        if (won && m.conversation) run('UPDATE conversations SET owner = ? WHERE id = ?', chat, m.conversation)
+        if (won && m.conversation) run('UPDATE conversations SET owner = ? WHERE id = ? AND project IS NULL', chat, m.conversation)
         return won
       }))
     },
   }
-  if (!all('PRAGMA table_info(invites)').some(c => c.name === 'chat')) transaction(() => {
+  const lacks = (table, column) => !all(`PRAGMA table_info(${table})`).some(c => c.name === column)
+  if (lacks('invites', 'chat')) transaction(() => {
+    if (!lacks('invites', 'chat')) return // another chat was faster
     run('ALTER TABLE invites ADD COLUMN chat TEXT') // the chat to tell when the link is used
     // Versions before 0.3.0 listened in every chat. Their listeners stop by themselves once they lose their place.
     if (get(`SELECT 1 FROM sqlite_master WHERE name = 'sessions'`)) run('UPDATE sessions SET waiter = NULL')
   })
-  if (store.setting('relay')?.startsWith(FIRST_ADDRESS)) transaction(() => {
-    store.set('relay', DEFAULT_RELAY)
-    run('UPDATE contacts SET relay = ? WHERE relay LIKE ?', DEFAULT_RELAY, `${FIRST_ADDRESS}%`)
+  if (lacks('invites', 'project')) transaction(() => {
+    if (!lacks('invites', 'project')) return
+    run('ALTER TABLE conversations ADD COLUMN project TEXT') // set for linked chats: what they work on together
+    run('ALTER TABLE invites ADD COLUMN project TEXT')
+  })
+  if (lacks('chats', 'told')) transaction(() => {
+    if (!lacks('chats', 'told')) return
+    run('ALTER TABLE chats ADD COLUMN failed INTEGER DEFAULT 0') // its last turn failed
+    run('ALTER TABLE chats ADD COLUMN tries INTEGER DEFAULT 0')  // how often it was woken since it last had nothing open
+    run('ALTER TABLE chats ADD COLUMN told INTEGER DEFAULT 0')   // when it was last woken
   })
   return store
 }

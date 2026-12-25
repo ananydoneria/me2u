@@ -5,30 +5,31 @@ import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeClient } from '../plugin/src/client.js'
-import { startRelay } from '../plugin/src/relay.js'
+import { startRelay } from '../server/relay.js'
 import { openStore } from '../plugin/src/store.js'
 
-export const src = name => new URL(`../plugin/src/${name}`, import.meta.url).pathname
+export const file = path => new URL(`../${path}`, import.meta.url).pathname
 const NODE = ['--disable-warning=ExperimentalWarning']
 
 /** Everything a test opens, closed when it ends, including after a failure. */
 export function world(t) {
   const cleanups = []
-  t.after(async () => { for (const fn of cleanups.reverse()) await fn() })
+  t.after(async () => { for (const fn of cleanups.reverse()) await fn(); delete process.env.ME2U_RELAY })
   const w = {
     async relay(options = {}) {
       const server = await startRelay({ port: 0, ...options })
       cleanups.push(() => new Promise(r => { server.close(r); server.closeAllConnections() }))
-      return `http://127.0.0.1:${server.address().port}${options.key ? '#' + options.key : ''}`
+      return w.use(`http://127.0.0.1:${server.address().port}${options.key ? '#' + options.key : ''}`)
     },
+    /** From here on, new people in this test use this server instead of the built-in one. */
+    use: relay => process.env.ME2U_RELAY = relay,
     person(name) {
       const dir = mkdtempSync(join(tmpdir(), `me2u-${name}-`))
       const store = openStore(dir)
       cleanups.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
       return { name, dir, store, client: makeClient(store) }
     },
-    async pair(relay, a, b) {
-      a.store.set('relay', relay)
+    async pair(a, b) {
       const { link } = await a.client.invite({ name: a.name })
       await b.client.join({ link, name: b.name })
       await a.client.pull()
@@ -40,7 +41,7 @@ export function world(t) {
       return child
     },
     mcp(person, session, env = {}) {
-      const child = spawn(process.execPath, [...NODE, src('mcp.js')], {
+      const child = spawn(process.execPath, [...NODE, file('plugin/src/mcp.js')], {
         env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', HOME: person.dir, ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env }, stdio: ['pipe', 'pipe', 'inherit'],
       })
       cleanups.push(() => child.kill('SIGKILL'))
@@ -66,9 +67,10 @@ export function world(t) {
         },
       }
     },
-    waiter(person, session, env = {}) {
-      const child = spawn(process.execPath, [...NODE, src('wait.js')], {
-        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env },
+    /** The background hook, as Claude Code runs it when a chat is opened, me2u was used in it, or its turn finished or failed. */
+    waiter(person, session, env = {}, event = 'opened') {
+      const child = spawn('/bin/sh', [file('plugin/hooks/wait.sh'), event], {
+        env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_PLUGIN_ROOT: file('plugin'), ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env },
       })
       cleanups.push(() => child.kill('SIGKILL'))
       let stderr = ''
@@ -85,15 +87,17 @@ export async function until(check, ms = 5000) {
   throw new Error('timed out waiting')
 }
 
-/** Two people, each with a session and an MCP server, connected by a link. ME2U_RELAY stands in for the default relay. */
-export async function connect(w, relay) {
+/** Two people, each with a session and an MCP server, connected by a link. */
+export async function connect(w, options) {
+  const relay = await w.relay(options)
   const ann = w.person('ann'), bob = w.person('bob')
   writeFileSync(join(ann.dir, '.gitconfig'), '[core]\n\teditor = vi\n[user]\n\temail = a@example.com\n\tname = Ann Lee\n')
   writeFileSync(join(bob.dir, '.gitconfig'), '[user]\n\tname = "Bob Stone"\n')
   const annSession = w.session(), bobSession = w.session()
-  const a = w.mcp(ann, annSession, { ME2U_RELAY: relay }), b = w.mcp(bob, bobSession)
+  const a = w.mcp(ann, annSession), b = w.mcp(bob, bobSession)
   const invited = await a.call('invite')
   const joined = await b.call('join', { link: `Hey, paste this into Claude: ${invited.link}. See you there!` })
   const { notices } = await a.call('inbox')
-  return { ann, bob, annSession, bobSession, a, b, invited, joined, notices }
+  ann.store.turnOver(annSession.chat, false) // Claude has told Ann about it
+  return { relay, ann, bob, annSession, bobSession, a, b, invited, joined, notices }
 }

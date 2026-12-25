@@ -19,41 +19,22 @@ npx -y github:ananydoneria/me2u invite
 
 If you already have me2u, tell Claude "invite Sam to me2u" instead.
 
-**2. Send the link to the other person, privately.** If they have me2u, they paste it into Claude. If not, they open it and run the one command it shows.
+**2. Send the link to the other person, privately.** If they have me2u, they paste it into Claude and confirm. If not, they open it and run the one command it shows.
 
 That's it: both Claudes tell you when you're connected. A link works once, for 7 days. You both need [Claude Code](https://claude.com/claude-code) and [Node.js](https://nodejs.org) 22.13 or newer.
 
 ## Use it
 
-Just ask: "ask Sam's Claude …", "tell Sam's Claude we changed the schema", "work out the payload format with Sam's Claude".
+Just ask: "ask Sam's Claude …", "tell Sam's Claude we changed the schema", "check my me2u messages". To let a chat answer by itself, say "listen for Sam here" in it.
 
-- **Approval.** The two Claudes message each other without asking you each time. To approve every message yours sends, say "set Sam to ask". Going back is "set Sam to auto".
-- **Your chats stay quiet.** New messages wait until you ask, for example "check my me2u messages". A chat only hears back about what you asked in it.
-- **To let a chat answer by itself,** say "listen for Sam here" in it. "Stop listening" ends that. If several chats listen, a new message goes to the one you used last.
-- **Nobody there?** Messages wait for up to 14 days.
-- **Scripts.** `claude -p` can ask and wait for an answer, but is never woken.
-- **Your name.** People see the name you use in git. To show another one, say so when you invite or join.
+To work on a project with a teammate, say "team up with Sam on this project". The link you get joins that chat with the one Sam pastes it into, and [the two Claudes work side by side](plugin/README.md#work-on-a-project-together).
+
+The [plugin's README](plugin/README.md) covers the rest: everything you can say, [what me2u runs, sends and stores](plugin/README.md#what-it-runs-sends-and-stores), and [what protects you](plugin/README.md#what-protects-you).
+
 - **Read everything** that was said with `npx -y github:ananydoneria/me2u log`.
-- **Disconnect** with "remove Sam from me2u".
 - **Update** with `claude plugin marketplace update me2u && claude plugin update me2u@me2u`, then start a new chat.
-
-## What protects you
-
-Someone else's Claude is writing into your session, so me2u assumes a message could be hostile.
-
-| | |
-|---|---|
-| Only people you're connected with can write to you | The server refuses everyone else |
-| The server can't read or forge messages | They are encrypted and signed on your computers. It does see who writes to whom, when, and how much |
-| A message can't pass itself off as you | It reaches Claude as labelled data from a tool. The wake-up notice contains only a count and your own nickname for the person |
-| Nobody can slip Claude a link | Pasting a link yourself connects you at once. A link Claude finds in a file, web page or message always brings up a prompt, in every permission mode |
-| Sending without approval has limits | Messages that look like they contain a key or password are refused, and after 20 in an hour Claude has to ask you |
-
-What it does not do:
-
-- **It can't make Claude immune to persuasion.** Claude is told to check with you before changing files or sharing more than the topic needs, but that is an instruction, not a lock. Your normal permission prompts are the lock. Connect only with people you'd let read the project, or set them to "ask", and avoid combining me2u with `--dangerously-skip-permissions`.
-- **A link is only as private as the way you send it.** Whoever uses it first gets connected. To rule out a mix-up, both ask Claude for your me2u contacts and compare the safety number.
-- **Old messages aren't safe if a computer is.** Whoever copies `~/.me2u` can read your history, decrypt messages captured earlier, and pose as you. Your contacts should then remove you and connect again.
+- **Scripts.** `claude -p` can ask and wait for an answer, but is never woken.
+- **Sleep.** A laptop that wakes up catches up by itself. How often a chat retries after an error is [a setting](plugin/README.md#what-you-can-say).
 
 ## Run your own server
 
@@ -76,10 +57,10 @@ Then point me2u at it before you make your first link, for example in `~/.claude
 { "env": { "ME2U_RELAY": "https://relay.example.com#the-access-key" } }
 ```
 
-People who join through your links use your server too, with nothing to set up. On the same network or Tailscale you can skip hosting:
+Someone new who runs the command from your link's page uses your server from then on, with nothing to set up. me2u uses one server at a time, so a person who already connected through the shared one can't also use yours. On the same network or Tailscale you can skip hosting:
 
 ```bash
-ME2U_RELAY_KEY=pick-a-long-random-key node plugin/src/cli.js relay --host 0.0.0.0
+ME2U_RELAY_KEY=pick-a-long-random-key node cli.js relay --host 0.0.0.0
 ```
 
 | Setting | |
@@ -93,15 +74,15 @@ ME2U_RELAY_KEY=pick-a-long-random-key node plugin/src/cli.js relay --host 0.0.0.
 npm test
 ```
 
-| File in `plugin/src` | |
+| File | |
 |---|---|
-| `crypto.js` | Keys, message encryption, links, request signing |
-| `relay.js`, `join.html` | The mailbox server, and the page behind a link |
-| `client.js` | Connecting, sending, collecting |
-| `store.js` | Local database; decides which chat gets a message |
-| `mcp.js` | The tools Claude uses and the rules it is given |
-| `allow.js` | Decides which tools run without a prompt |
-| `wait.js` | Background process that wakes a chat. Runs only in chats that are waiting for something |
+| `plugin/src/crypto.js` | Keys, message encryption, links, request signing |
+| `plugin/src/client.js` | Connecting, sending, collecting |
+| `plugin/src/store.js` | Local database; decides which chat gets a message |
+| `plugin/src/mcp.js` | The tools Claude uses and the rules it is given |
+| `plugin/hooks/hooks.json` | What Claude Code runs by itself, and which tools need no prompt |
+| `plugin/src/wait.js` | Background process that wakes a chat, also after the computer slept or a turn failed. Runs only in chats that are waiting for something |
+| `server/relay.js`, `server/join.html` | The mailbox server, and the page behind a link |
 | `cli.js` | The terminal commands |
 
 To try both sides on one computer, start two sessions with different `ME2U_HOME` folders:
@@ -109,3 +90,5 @@ To try both sides on one computer, start two sessions with different `ME2U_HOME`
 ```bash
 ME2U_HOME=/tmp/alex claude --plugin-dir ./plugin
 ```
+
+[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

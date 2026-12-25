@@ -77,23 +77,26 @@ export function open(me, contact, env) {
 export const newInviteSecret = () => c.randomBytes(16).toString('hex')
 export const inviteSlot = secret => derive(secret, '', 'me2u/1/invite-slot', 32).toString('hex')
 const inviteKey = secret => derive(secret, '', 'me2u/1/invite-key', 32)
+/** The conversation between the two chats that a project link joins. Both sides work it out from the link. */
+export const linkedConversation = secret => `c_${b64(derive(secret, '', 'me2u/1/linked-chats', 9))}`
 
-// https://relay/join#secret[.access key]. Browsers never send what follows the # to a server, so opening the
-// link shows the relay's instructions page without telling the relay the secret.
-export function inviteLink(relay, secret) {
+// https://relay/join#secret[-chat][.access key]. Browsers never send what follows the # to a server, so opening the
+// link shows the relay's instructions page without telling the relay the secret. "-chat" is for that page: this link joins
+// two chats, so it has to be pasted into one.
+export function inviteLink(relay, secret, forChat = false) {
   const [base, key] = relay.split('#')
-  return `${base}/join#${secret}${key ? `.${key}` : ''}`
+  return `${base}/join#${secret}${forChat ? '-chat' : ''}${key ? `.${key}` : ''}`
 }
 /** Finds the link in whatever text it was sent with. */
 export function readInviteLink(text) {
-  const m = /(https?:\/\/[^\s#<>"'`]+)\/join#([0-9a-f]{32})(?:\.([\w-]+))?/.exec(String(text ?? ''))
+  const m = /(https?:\/\/[^\s#<>"'`]+)\/join#([0-9a-f]{32})(?:-chat)?(?:\.([\w-]+))?/.exec(String(text ?? ''))
   if (!m) throw new Error('That is not a complete me2u link. It looks like https://…/join#… and everything after the # is needed.')
   return { relay: m[3] ? `${m[1]}#${m[3]}` : m[1], secret: m[2] }
 }
 
 /** A signed "business card", readable only with the invite secret. `role` stops one side's card being echoed back. */
-export function sealCard(me, secret, role, { name, relay }) {
-  const card = JSON.stringify({ name, relay, id: idOf(me), box: me.box.x })
+export function sealCard(me, secret, role, { name, relay, project }) {
+  const card = JSON.stringify({ name, relay, project, id: idOf(me), box: me.box.x })
   const iv = c.randomBytes(12)
   const text = JSON.stringify({ card, sig: sign(me, `me2u/1/card\n${role}\n${card}`) })
   return `${b64(iv)}.${encrypt(inviteKey(secret), iv, role, text)}`

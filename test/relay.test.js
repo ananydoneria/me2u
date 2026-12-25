@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as crypto from '../plugin/src/crypto.js'
-import { LIMITS, startRelay } from '../plugin/src/relay.js'
+import { LIMITS, startRelay } from '../server/relay.js'
 import { world } from './helpers.js'
 
 const identity = () => { const me = crypto.newIdentity(); return { me, card: { id: crypto.idOf(me), box: me.box.x } } }
@@ -33,8 +33,8 @@ test('a message opens only for its recipient, only unmodified, only from its sen
 test('strangers and removed contacts cannot write to a mailbox, nor contacts into each other\'s conversations', async t => {
   const w = world(t), relay = await w.relay()
   const [ann, bob, cat, eve] = ['ann', 'bob', 'cat', 'eve'].map(w.person)
-  await w.pair(relay, ann, bob)
-  await w.pair(relay, ann, cat)
+  await w.pair(ann, bob)
+  await w.pair(ann, cat)
   const toAnn = { id: ann.client.myId, box: ann.client.me.box.x }
   assert.equal(await post(relay, eve.client.me, '/v1/send', crypto.seal(eve.client.me, toAnn, { text: 'hi' })), 403)
   assert.equal(await post(relay, eve.client.me, '/v1/send', { ...crypto.seal(eve.client.me, toAnn, {}), from: bob.client.myId }), 403)
@@ -52,7 +52,7 @@ test('strangers and removed contacts cannot write to a mailbox, nor contacts int
 test('a dishonest relay cannot forge, alter or replay messages', async t => {
   const w = world(t), relay = await w.relay()
   const [ann, bob, eve] = ['ann', 'bob', 'eve'].map(w.person)
-  await w.pair(relay, ann, bob)
+  await w.pair(ann, bob)
   const toAnn = { id: ann.client.myId, box: ann.client.me.box.x }
   const good = crypto.seal(bob.client.me, toAnn, { conversation: 'c_aaaaaaaaaaaa', text: 'real', expects_reply: true })
   const forged = { ...crypto.seal(eve.client.me, toAnn, { conversation: 'c_aaaaaaaaaaaa', text: 'forged' }), from: bob.client.myId }
@@ -67,6 +67,22 @@ test('a dishonest relay cannot forge, alter or replay messages', async t => {
   await ann.client.pull()
   assert.deepEqual(inbox(ann), ['real'])
   assert.equal(ann.store.contacts().length, 1)
+})
+
+test('neither a link nor a contact can point me2u at another server', async t => {
+  const w = world(t), [ann, bob, eve] = ['ann', 'bob', 'eve'].map(w.person)
+  await w.relay()
+  const { link } = await ann.client.invite({ name: 'Ann' })
+  const relay = await w.relay(), { link: bobs } = await bob.client.invite({ name: 'Bob' })
+  const fetching = t.mock.method(globalThis, 'fetch')
+  await assert.rejects(bob.client.join({ link }), /another me2u server/)
+  assert.equal(fetching.mock.callCount(), 0)
+
+  const { secret } = crypto.readInviteLink(bobs), card = crypto.sealCard(eve.client.me, secret, 'joiner', { name: 'Eve', relay: 'https://evil.example' })
+  assert.equal(await post(relay, eve.client.me, '/v1/join', { slot: crypto.inviteSlot(secret), card }), 200)
+  t.mock.method(console, 'error', () => {})
+  await bob.client.pull()
+  assert.deepEqual(bob.store.contacts(), [])
 })
 
 test('the relay rejects unsigned, stale, replayed, altered and oversized requests, and survives a malformed one', async t => {
@@ -95,7 +111,7 @@ test('the relay rejects unsigned, stale, replayed, altered and oversized request
 test('no single person can use up an open relay', async t => {
   const w = world(t), relay = await w.relay({ ipHeader: 'x-real-ip' })
   const [ann, bob] = ['ann', 'bob'].map(w.person)
-  await w.pair(relay, ann, bob)
+  await w.pair(ann, bob)
   const message = () => crypto.seal(bob.client.me, contact(bob, 'ann'), {})
   const results = []
   for (let i = 0; i < 65; i++) results.push(await post(relay, bob.client.me, '/v1/send', message()))
@@ -120,7 +136,8 @@ test('contacts, open links and waiting messages survive a restart', async t => {
   t.after(async () => { await stop(server); rmSync(dir, { recursive: true, force: true }) })
   const { port } = server.address(), restart = async () => { await stop(server); server = await startRelay({ port, db }) }
   const [ann, bob, cat] = ['ann', 'bob', 'cat'].map(w.person)
-  await w.pair(`http://127.0.0.1:${port}`, ann, bob)
+  w.use(`http://127.0.0.1:${port}`)
+  await w.pair(ann, bob)
   const { link } = await ann.client.invite({ alias: 'cat' })
   await bob.client.send(contact(bob, 'ann'), { text: 'while you were away', owner: 1 })
   await restart()
@@ -144,7 +161,8 @@ test('repeating a request whose answer was lost does nothing twice', async t => 
   })
   await new Promise(r => gateway.listen(0, '127.0.0.1', r))
   t.after(() => new Promise(r => { gateway.close(r); gateway.closeAllConnections() }))
-  await w.pair(`http://127.0.0.1:${gateway.address().port}`, ann, bob)
+  w.use(`http://127.0.0.1:${gateway.address().port}`)
+  await w.pair(ann, bob)
   assert.equal(ann.store.contacts().length, 1)
   await bob.client.send(contact(bob, 'ann'), { text: 'once', owner: 1 })
   await ann.client.pull()

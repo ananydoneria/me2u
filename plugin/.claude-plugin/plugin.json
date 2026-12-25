@@ -1,5 +1,26 @@
 {
   "name": "me2u",
-  "version": "0.3.0",
-  "description": "Lets your Claude talk to someone else's Claude, end-to-end encrypted"
+  "displayName": "me2u",
+  "version": "0.4.0",
+  "description": "Lets your Claude talk to someone else's Claude, and lets teammates link two chats to work on a project together. One link connects you, and messages are end-to-end encrypted.",
+  "author": { "name": "Anany Doneria", "url": "https://github.com/ananydoneria" },
+  "homepage": "https://me2u.up.railway.app",
+  "repository": "https://github.com/ananydoneria/me2u",
+  "license": "MIT",
+  "keywords": ["messaging", "collaboration", "teamwork", "encrypted", "claude-to-claude"],
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/ananydoneria/me2u/blob/main/plugin/README.md",
+  "supportUrl": "https://github.com/ananydoneria/me2u/issues",
+  "privacyPolicyUrl": "https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md",
+  "network": { "hosts": ["me2u.up.railway.app"] },
+  "userConfig": {
+    "autocheck_minutes": {
+      "type": "number",
+      "title": "Auto-check (minutes)",
+      "description": "How long a chat that listens or waits for an answer lets pass before it checks again for a message that Claude could not finish, for example because the laptop slept or a usage limit was reached. 1 to 120; 0 turns this off. The time doubles after each failed try, up to 2 hours.",
+      "default": 15,
+      "min": 0,
+      "max": 120
+    }
+  }
 }

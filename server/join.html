@@ -54,22 +54,22 @@
   </section>
 
   <section id="run">
-    <h2>Run this in a terminal</h2>
+    <h2 id="run-title">Run this in a terminal</h2>
     <p id="what">It adds me2u to Claude Code and connects you.</p>
     <pre id="command">npx -y github:ananydoneria/me2u join "THE WHOLE LINK, INCLUDING THE PART AFTER THE #"</pre>
     <button data-copy="command">Copy command</button>
   </section>
 
   <section id="paste" hidden>
-    <h2>Or paste the link into Claude Code</h2>
-    <p>If you already have me2u, that's all it takes.</p>
+    <h2 id="paste-title">Or paste the link into Claude Code</h2>
+    <p id="paste-what">If you already have me2u, Claude asks you to confirm, and you're connected.</p>
     <pre id="link"></pre>
     <button class="second" data-copy="link">Copy link</button>
   </section>
 
   <small>
     <p id="terms" hidden>Once connected, your two Claudes can message each other without asking you each time; you can tell yours to ask first. Messages never interrupt your chats. They wait until you ask for them, or until you tell a chat to listen. The link works once and expires after 7 days.</p>
-    <p>You need Claude Code and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. Messages are encrypted between the two of you, so this server can't read them. <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
+    <p>You need Claude Code and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. Messages are encrypted between the two of you, so this server can't read them. <a href="https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
   </small>
 </main>
 <script>
@@ -77,7 +77,7 @@
   const me2u = 'npx -y github:ananydoneria/me2u '
   // The link ends up inside a shell command, so it is rebuilt from parts that can hold nothing but a link.
   const link = location.origin + location.pathname + location.hash
-  const invited = /^https?:\/\/[\w.:-]+(\/[\w.-]+)*\/join#[0-9a-f]{32}(\.[\w-]+)?$/.test(link)
+  const invited = /^https?:\/\/[\w.:-]+(\/[\w.-]+)*\/join#[0-9a-f]{32}(-chat)?(\.[\w-]+)?$/.test(link)
   const show = (...ids) => ids.forEach(id => { $(id).hidden = false })
 
   if (invited) {
@@ -85,6 +85,15 @@
     $('link').textContent = link
     $('command').textContent = me2u + 'join "' + link + '"'
     show('paste', 'terms')
+    if (/#\w+-chat/.test(link)) { // made for a project: it joins two chats, so it has to be pasted into one
+      const say = (id, text) => { $(id).textContent = text }
+      say('lead', 'Someone wants one of your Claude Code chats to work directly with theirs, as teammates on a project.')
+      say('run-title', '1. Get me2u, if you don\'t have it yet')
+      say('what', 'Run this in a terminal. It adds me2u to Claude Code and leaves the link unused.')
+      say('paste-title', '2. Paste the link into the chat that should join')
+      say('paste-what', 'Use the chat that works on the project, or start a new one there. Claude asks you to confirm, and the two chats are linked. If the chat was open before you got me2u, close it and open it again first.')
+      say('terms', 'Once linked, the two chats hear each other directly, even while Claude is working, and your two Claudes can message each other without asking you each time; you can tell yours to ask first. Your other chats stay quiet. The link works once and expires after 7 days.')
+    }
   } else if (location.pathname.endsWith('/join')) { $('run').hidden = true; show('broken') }
   else {
     $('what').textContent = 'It adds me2u to Claude Code and gives you a link to send to the person you want to connect with.'

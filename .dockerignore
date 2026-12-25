@@ -1,3 +1,5 @@
 *
-!plugin/package.json
-!plugin/src
+!package.json
+!cli.js
+!server
+!plugin/src/crypto.js

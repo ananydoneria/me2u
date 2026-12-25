@@ -1,23 +1,39 @@
 {
+  "description": "Wakes a chat when an answer it is waiting for arrives, lets me2u's own reading and sending tools run without a prompt, and says so if Node.js is missing. It does not touch any other tool.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node", "args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/src/wait.js"], "asyncRewake": true, "timeout": 604800 },
-          { "type": "command", "command": "node --no-warnings -e \"require('node:sqlite')\" || echo \"me2u is installed but cannot start: it needs Node.js 22.13 or newer. If the user mentions me2u or gives you a me2u link, tell them so and offer to install or update Node.js. Claude Code has to be restarted afterwards.\"", "timeout": 20 }
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/check-node.sh\"", "timeout": 20 },
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/wait.sh\" opened", "asyncRewake": true, "timeout": 604800 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__plugin_me2u_me2u__(inbox|invite|listen|send|send_with_approval)$",
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/wait.sh\" used", "asyncRewake": true, "timeout": 604800 }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "node", "args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/src/wait.js"], "asyncRewake": true, "timeout": 604800 }
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/wait.sh\" finished", "asyncRewake": true, "timeout": 604800 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/wait.sh\" failed", "asyncRewake": true, "timeout": 604800 }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__plugin_me2u_me2u__(inbox|contacts|invite|join|listen|send)$",
+        "matcher": "^mcp__plugin_me2u_me2u__(inbox|contacts|invite|listen|send)$",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/src/allow.js"], "timeout": 10 }
         ]

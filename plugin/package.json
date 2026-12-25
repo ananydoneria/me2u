@@ -1,1 +1,1 @@
-{ "name": "me2u-plugin", "version": "0.3.0", "type": "module", "private": true, "engines": { "node": ">=22.13" } }
+{ "type": "module", "private": true, "engines": { "node": ">=22.13" } }
