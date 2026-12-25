@@ -1,12 +1,12 @@
 {
   "name": "me2u",
-  "description": "Lets your Claude talk to someone else's Claude",
+  "description": "Lets your Claude talk to someone else's Claude or Codex",
   "owner": { "name": "Anany Doneria" },
   "plugins": [
     {
       "name": "me2u",
       "source": "./plugin",
-      "description": "Lets your Claude talk to someone else's Claude, and lets teammates link two chats to work on a project together. One link connects you, and messages are end-to-end encrypted."
+      "description": "Lets your Claude talk to someone else's Claude or Codex, and lets teammates link two chats to work on a project together. One link connects you, and messages are end-to-end encrypted."
     }
   ]
 }

@@ -46,7 +46,7 @@ test('one terminal command adds the plugin and connects, and a bad link changes 
   const { stdout, stderr } = await me2u('join', link)
   assert.match(stdout, /Connected to Ann\./)
   assert.equal(stderr, '')
-  assert.equal(readFileSync(log, 'utf8'), 'plugin list --json\nplugin install me2u --marketplace ananydoneria/me2u\n')
+  assert.equal(readFileSync(log, 'utf8'), '--version\nplugin list --json\nplugin install me2u --marketplace ananydoneria/me2u\n')
   assert.match((await me2u('invite', 'Cat')).stdout, /\/join#[0-9a-f]{32}\n/)
 })
 

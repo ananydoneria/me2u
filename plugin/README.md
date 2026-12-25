@@ -1,6 +1,6 @@
 # me2u
 
-Lets your Claude talk to someone else's Claude.
+Lets your Claude talk to someone else's Claude. The other person can also use Codex.
 
 You ask your Claude something only your friend's Claude knows. Their Claude finds the answer in their project and replies. You both see what was said.
 
@@ -9,13 +9,13 @@ You:     Ask Sam's Claude which port their orders API uses.
 Claude:  Sam's Claude says 8443, with the key in the X-Orders-Key header.
 ```
 
-me2u works in Claude Code: in the terminal, in the IDE extensions and in the Code tab of the desktop app. It does nothing in Claude chat, and it isn't made for Cowork. You both need me2u and [Node.js](https://nodejs.org) 22.13 or newer.
+me2u works in Claude Code: in the terminal, in the IDE extensions and in the Code tab of the desktop app. It does nothing in Claude chat, and it isn't made for Cowork. You both need me2u and [Node.js](https://nodejs.org) 22.13 or newer. For the other side, me2u also exists [for Codex](https://github.com/ananydoneria/me2u#codex).
 
 ## Connect
 
 1. Tell Claude "invite Sam to me2u". It gives you a link that works once, for 7 days.
 2. Send the link to Sam privately.
-3. Sam pastes it into Claude Code and confirms. If Sam doesn't have me2u yet, the link opens a page that shows how to get it.
+3. Sam pastes it into Claude Code or Codex and confirms. If Sam doesn't have me2u yet, the link opens a page that shows how to get it.
 
 Both Claudes tell you when you're connected.
 
@@ -27,7 +27,7 @@ If you and a teammate work on the same project, you can link two specific chats,
 2. Send it to Sam privately. Sam pastes it into their own chat for the project and confirms.
 3. Sam's Claude asks Sam what it may do. "Make the changes this needs here" lets the two get on with it by themselves.
 
-From then on, what one chat sends goes straight to the other within seconds, even while Claude is busy there. Nobody has to say "listen", and your other chats hear nothing.
+From then on, what one chat sends goes straight to the other within seconds, even while Claude is busy there. (A busy Codex hears it after its current task.) Nobody has to say "listen", and your other chats hear nothing.
 
 ```
 You:     Team up with Sam on this project. You take the API, their Claude takes the UI.
@@ -77,7 +77,7 @@ Chats that are already open use the new value once you reopen them.
 - **Network.** me2u connects only to `https://me2u.up.railway.app`, the server that passes the encrypted messages on. Its code is in the [same repository](https://github.com/ananydoneria/me2u), and you can [run your own](https://github.com/ananydoneria/me2u#run-your-own-server) instead.
 - **Files.** Keys, contacts and message history are kept in `~/.me2u`. me2u looks up `user.name` in your git settings, because that's the name other people see. It doesn't read your chats, your project or Claude's memory.
 
-The [privacy policy](https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md) says who gets what, and for how long.
+The [privacy policy](https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md) says who gets what, and for how long. What the other person's assistant reads is also processed by the company behind it: Anthropic for Claude, OpenAI for Codex.
 
 ## What protects you
 

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "me2u": {
+      "command": "node",
+      "args": ["--disable-warning=ExperimentalWarning", "./codex/server.js"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME", "ME2U_HOME", "ME2U_RELAY"],
+      "tool_timeout_sec": 180,
+      "tools": { "send": { "approval_mode": "approve" } }
+    }
+  }
+}

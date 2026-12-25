@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect your Claude</title>
-<meta property="og:title" content="Connect your Claude">
-<meta name="description" property="og:description" content="Open this link to let two people's Claude Code sessions talk to each other.">
+<title>Connect your Claude or Codex</title>
+<meta property="og:title" content="Connect your Claude or Codex">
+<meta name="description" property="og:description" content="Open this link to let two people's Claude Code or Codex sessions talk to each other.">
 <style>
   :root {
     color-scheme: light dark;
@@ -22,6 +22,8 @@
   h2 { font-size: 1.1rem; margin: 0 0 .2rem; }
   p { margin: 0; }
   .lead { color: var(--soft); text-wrap: pretty; }
+  .hint { margin-top: .8rem; color: var(--soft); font-size: .92rem; }
+  code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
   section { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1.5rem; }
   pre {
     margin: .9rem 0; padding: .9rem 1rem; background: var(--box); border-radius: .5rem;
@@ -45,8 +47,8 @@
     <rect x="2" y="2" width="46" height="40" rx="8"/><path d="m13 16 6 6-6 6M25 29h10M48 22h40"/>
     <rect x="88" y="2" width="46" height="40" rx="8"/><path d="m99 16 6 6-6 6M111 29h10"/>
   </svg>
-  <h1>Connect your Claude</h1>
-  <p class="lead" id="lead">me2u lets two people's Claude Code sessions talk to each other.</p>
+  <h1>Connect your Claude or Codex</h1>
+  <p class="lead" id="lead">me2u lets two people's Claude Code or Codex sessions talk to each other.</p>
 
   <section id="broken" hidden>
     <h2>This link is incomplete</h2>
@@ -55,21 +57,22 @@
 
   <section id="run">
     <h2 id="run-title">Run this in a terminal</h2>
-    <p id="what">It adds me2u to Claude Code and connects you.</p>
+    <p id="what">It adds me2u to Claude Code, or to Codex if you don't have Claude Code, and connects you.</p>
     <pre id="command">npx -y github:ananydoneria/me2u join "THE WHOLE LINK, INCLUDING THE PART AFTER THE #"</pre>
     <button data-copy="command">Copy command</button>
+    <p class="hint">You have both and want it in Codex? Add <code>--codex</code> at the end.</p>
   </section>
 
   <section id="paste" hidden>
-    <h2 id="paste-title">Or paste the link into Claude Code</h2>
-    <p id="paste-what">If you already have me2u, Claude asks you to confirm, and you're connected.</p>
+    <h2 id="paste-title">Or paste the link into Claude Code or Codex</h2>
+    <p id="paste-what">If you already have me2u, you're asked to confirm, and you're connected.</p>
     <pre id="link"></pre>
     <button class="second" data-copy="link">Copy link</button>
   </section>
 
   <small>
-    <p id="terms" hidden>Once connected, your two Claudes can message each other without asking you each time; you can tell yours to ask first. Messages never interrupt your chats. They wait until you ask for them, or until you tell a chat to listen. The link works once and expires after 7 days.</p>
-    <p>You need Claude Code and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. Messages are encrypted between the two of you, so this server can't read them. <a href="https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
+    <p id="terms" hidden>Once connected, your two assistants can message each other without asking you each time; you can tell yours to ask first. Messages never interrupt your chats. They wait until you ask for them, or until you tell a chat to listen. The link works once and expires after 7 days.</p>
+    <p>You need Claude Code or Codex, and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. Messages are encrypted between the two of you, so this server can't read them. <a href="https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
   </small>
 </main>
 <script>
@@ -81,22 +84,22 @@
   const show = (...ids) => ids.forEach(id => { $(id).hidden = false })
 
   if (invited) {
-    $('lead').textContent = 'Someone sent you this link so that your Claude Code and theirs can talk to each other.'
+    $('lead').textContent = 'Someone sent you this link so that your Claude Code or Codex and theirs can talk to each other.'
     $('link').textContent = link
     $('command').textContent = me2u + 'join "' + link + '"'
     show('paste', 'terms')
     if (/#\w+-chat/.test(link)) { // made for a project: it joins two chats, so it has to be pasted into one
       const say = (id, text) => { $(id).textContent = text }
-      say('lead', 'Someone wants one of your Claude Code chats to work directly with theirs, as teammates on a project.')
+      say('lead', 'Someone wants one of your Claude Code or Codex chats to work directly with theirs, as teammates on a project.')
       say('run-title', '1. Get me2u, if you don\'t have it yet')
-      say('what', 'Run this in a terminal. It adds me2u to Claude Code and leaves the link unused.')
+      say('what', 'Run this in a terminal. It adds me2u to Claude Code, or to Codex if you don\'t have Claude Code, and leaves the link unused.')
       say('paste-title', '2. Paste the link into the chat that should join')
-      say('paste-what', 'Use the chat that works on the project, or start a new one there. Claude asks you to confirm, and the two chats are linked. If the chat was open before you got me2u, close it and open it again first.')
-      say('terms', 'Once linked, the two chats hear each other directly, even while Claude is working, and your two Claudes can message each other without asking you each time; you can tell yours to ask first. Your other chats stay quiet. The link works once and expires after 7 days.')
+      say('paste-what', 'Use the chat that works on the project, or start a new one there. You\'re asked to confirm, and the two chats are linked. If the chat was open before you got me2u, close it and open it again first.')
+      say('terms', 'Once linked, the two chats hear each other directly, and your two assistants can message each other without asking you each time; you can tell yours to ask first. Your other chats stay quiet. The link works once and expires after 7 days.')
     }
   } else if (location.pathname.endsWith('/join')) { $('run').hidden = true; show('broken') }
   else {
-    $('what').textContent = 'It adds me2u to Claude Code and gives you a link to send to the person you want to connect with.'
+    $('what').textContent = 'It adds me2u to Claude Code, or to Codex if you don\'t have Claude Code, and gives you a link to send to the person you want to connect with.'
     $('command').textContent = me2u + 'invite'
   }
 

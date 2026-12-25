@@ -120,3 +120,15 @@ test('a message that Claude answers after all does not come back', { timeout: 25
   assert.deepEqual(Object.entries(hooks).flatMap(([event, [entry]]) => entry.hooks.filter(h => h.asyncRewake).map(h => `${event} ${h.command.split(' ').at(-1)}`)),
     ['SessionStart opened', 'PostToolUse used', 'Stop finished', 'StopFailure failed'])
 })
+
+test('a waiting process that was killed is replaced at once', { timeout: 25_000 }, async t => {
+  const w = world(t), { a, b, ann, annSession } = await connect(w)
+  await a.call('listen', { on: true })
+  const killed = w.waiter(ann, annSession)
+  await listens(ann)
+  killed.child.kill('SIGKILL')
+  await killed.exit
+  const next = w.waiter(ann, annSession, {}, 'used')
+  await b.call('send', { to: 'ann', message: 'hello', expects_reply: false })
+  assert.equal((await next.exit).code, 2)
+})

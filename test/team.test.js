@@ -92,7 +92,7 @@ test('a project link never links by halves: not in a terminal, and not with a me
   const env = { ...process.env, HOME: eve.dir, ME2U_HOME: eve.dir, PATH: `${eve.dir}:${process.env.PATH}` }
   const { err, stdout } = await new Promise(done => execFile(process.execPath, [file('cli.js'), 'join', link], { env }, (err, stdout) => done({ err, stdout })))
   assert.equal(err, null)
-  assert.match(stdout, /joins two chats, to work on "orders-api" together\.\n\nPaste it into the Claude Code chat/)
+  assert.match(stdout, /joins two chats, to work on "orders-api" together\.\n\nPaste it into the Claude Code chat of yours/)
   assert.equal((await bobChat.call('join', { link, my_name: 'Bob' })).linked_for_project, 'orders-api', 'the terminal left the link unused')
   await annChat.call('inbox')
 

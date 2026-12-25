@@ -1,6 +1,6 @@
 # me2u
 
-Lets your Claude talk to someone else's Claude.
+Lets your Claude talk to someone else's Claude. Codex works too, on either side.
 
 You ask your Claude something only your friend's Claude knows. In the chat your friend picked for it, their Claude wakes up, finds the answer in their project, and replies. You both see what was said.
 
@@ -11,7 +11,7 @@ Claude:  Sam's Claude says 8443, with the key in the X-Orders-Key header.
 
 ## Connect
 
-**1. Get a link.** Run this in a terminal. It adds me2u to Claude Code and prints a link:
+**1. Get a link.** Run this in a terminal. It adds me2u to Claude Code, or to [Codex](#codex) if you don't have Claude Code, and prints a link:
 
 ```bash
 npx -y github:ananydoneria/me2u invite
@@ -19,9 +19,9 @@ npx -y github:ananydoneria/me2u invite
 
 If you already have me2u, tell Claude "invite Sam to me2u" instead.
 
-**2. Send the link to the other person, privately.** If they have me2u, they paste it into Claude and confirm. If not, they open it and run the one command it shows.
+**2. Send the link to the other person, privately.** If they have me2u, they paste it into Claude Code or Codex and confirm. If not, they open it and run the one command it shows.
 
-That's it: both Claudes tell you when you're connected. A link works once, for 7 days. You both need [Claude Code](https://claude.com/claude-code) and [Node.js](https://nodejs.org) 22.13 or newer.
+That's it: both sides are told when you're connected. A link works once, for 7 days. You both need [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex), and [Node.js](https://nodejs.org) 22.13 or newer.
 
 ## Use it
 
@@ -35,6 +35,25 @@ The [plugin's README](plugin/README.md) covers the rest: everything you can say,
 - **Update** with `claude plugin marketplace update me2u && claude plugin update me2u@me2u`, then start a new chat.
 - **Scripts.** `claude -p` can ask and wait for an answer, but is never woken.
 - **Sleep.** A laptop that wakes up catches up by itself. How often a chat retries after an error is [a setting](plugin/README.md#what-you-can-say).
+
+## Codex
+
+me2u works the same way in Codex: the same links, the same sentences, and you can be connected with people who use Claude. To add it to Codex when you also have Claude Code:
+
+```bash
+npx -y github:ananydoneria/me2u add --codex
+```
+
+Both share your contacts. A few things are different in Codex:
+
+- **Waking up.** An idle session starts working when a message for it arrives: at once in the terminal, and within about ten seconds in apps built on Codex's app server, such as the ChatGPT app.
+- **While Codex is busy,** a message waits until its current task is done. Claude hears of it in the middle of one.
+- **A closed session** gets its message when you open it again. Codex also puts a session away by itself once no window has shown it for a minute.
+- **Questions.** me2u asks you before it uses a link, changes a contact, or sends to someone you've set to "ask". If you've told Codex to never ask, it answers for you: yes if it has full access, no if it hasn't. After a no, let Codex ask in that session and try again.
+- **Auto-check** is always 15 minutes. The setting exists only in Claude Code.
+- **In the background,** a small me2u process runs while a session waits for something. It ends when Codex does.
+
+To update, run the same command again, then start a new session.
 
 ## Run your own server
 
@@ -79,11 +98,15 @@ npm test
 | `plugin/src/crypto.js` | Keys, message encryption, links, request signing |
 | `plugin/src/client.js` | Connecting, sending, collecting |
 | `plugin/src/store.js` | Local database; decides which chat gets a message |
-| `plugin/src/mcp.js` | The tools Claude uses and the rules it is given |
+| `plugin/src/server.js` | The tools the assistant uses and the rules it is given |
+| `plugin/src/listen.js` | Waits for messages, also through sleep |
+| `plugin/src/mcp.js`, `plugin/src/wait.js` | The part for Claude Code: starts the server, and wakes a chat |
 | `plugin/hooks/hooks.json` | What Claude Code runs by itself, and which tools need no prompt |
-| `plugin/src/wait.js` | Background process that wakes a chat, also after the computer slept or a turn failed. Runs only in chats that are waiting for something |
+| `codex/server.js`, `codex/wait.js` | The part for Codex: starts the server, and wakes a session |
 | `server/relay.js`, `server/join.html` | The mailbox server, and the page behind a link |
 | `cli.js` | The terminal commands |
+
+In Codex, try your changes with `codex plugin marketplace add ./` and `codex plugin add me2u@me2u`. `CODEX_HOME=/tmp/codex-test` keeps them out of your own setup.
 
 To try both sides on one computer, start two sessions with different `ME2U_HOME` folders:
 

@@ -1,35 +1,64 @@
 #!/usr/bin/env node
-// For people rather than Claude: connect from a terminal, read what was said, or run a relay.
+// For people rather than their assistants: connect from a terminal, read what was said, or run a relay.
 import { spawnSync } from 'node:child_process'
+import { homedir } from 'node:os'
 
 const REPO = 'ananydoneria/me2u'
 const USAGE = `me2u invite [name]     add me2u to Claude Code and get a link to send to someone
 me2u join LINK         add me2u to Claude Code and connect with whoever sent you the link
                        (a link made for a project is then pasted into the chat that should join)
+me2u add               only add me2u to Claude Code, or update it
 me2u log [contact]     read your conversations
-me2u relay [--port 8787] [--host 127.0.0.1] [--db relay.db] [--key SECRET]   run a relay`
+me2u relay [--port 8787] [--host 127.0.0.1] [--db relay.db] [--key SECRET]   run a relay
 
-const claude = (...args) => spawnSync('claude', args, { encoding: 'utf8', shell: process.platform === 'win32' })
-function addPlugin() {
-  const list = claude('plugin', 'list', '--json')
-  if (list.error || list.status === 127) throw new Error('Claude Code was not found. Install it from https://claude.com/claude-code, then run this again.')
-  const plugin = JSON.parse(list.stdout || '[]').find(p => p.id.startsWith('me2u@'))
-  if (plugin && !plugin.enabled) claude('plugin', 'enable', plugin.id)
-  if (plugin) return
-  console.log('Adding me2u to Claude Code...')
-  const { status, stdout, stderr } = claude('plugin', 'install', 'me2u', '--marketplace', REPO)
-  if (status) throw new Error(`Claude Code could not add the plugin, so nothing was connected:\n${stderr || stdout}\nIf your Claude Code is old, update it with: claude update`)
+Without Claude Code on this computer, me2u is added to Codex. With --codex it always is.`
+
+const run = (command, ...args) => spawnSync(command, args, { encoding: 'utf8', shell: process.platform === 'win32' })
+const works = command => { const { error, status } = run(command, '--version'); return !error && status === 0 }
+const must = (app, { status, stdout, stderr }) => {
+  if (status) throw new Error(`${app.name} could not add or update the plugin, so nothing was connected:\n${stderr || stdout}\nIf your ${app.name} is old, update it with: ${app.update}`)
+}
+const CLAUDE = {
+  name: 'Claude Code', chat: 'chat', update: 'claude update', commands: ['claude'],
+  add(claude, update) {
+    const plugin = JSON.parse(run(claude, 'plugin', 'list', '--json').stdout || '[]').find(p => p.id.startsWith('me2u@'))
+    if (plugin && !plugin.enabled) run(claude, 'plugin', 'enable', plugin.id)
+    if (plugin && !update) return
+    console.log(`${plugin ? 'Updating me2u in' : 'Adding me2u to'} Claude Code...`)
+    const steps = plugin ? [['marketplace', 'update', plugin.id.split('@')[1]], ['update', plugin.id]] : [['install', 'me2u', '--marketplace', REPO]]
+    for (const step of steps) must(this, run(claude, 'plugin', ...step))
+  },
+}
+const CODEX = {
+  name: 'Codex', chat: 'session', update: 'codex update',
+  commands: ['codex', ...['/Applications', `${homedir()}/Applications`].map(dir => `${dir}/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`)],
+  add(codex, update) {
+    // Only me2u's own marketplace: the whole list also comes from OpenAI's server, and takes minutes when that is slow to answer.
+    const plugin = JSON.parse(run(codex, 'plugin', 'list', '--json', '--marketplace', 'me2u').stdout || '{}').installed?.find(p => p.name === 'me2u')
+    if (plugin?.enabled && !update) return
+    console.log(`${plugin ? 'Updating me2u in' : 'Adding me2u to'} Codex...`)
+    for (const step of [plugin ? ['marketplace', 'upgrade', 'me2u'] : ['marketplace', 'add', REPO], ['add', 'me2u@me2u']]) must(this, run(codex, 'plugin', ...step))
+  },
+}
+/** Adds the plugin to the app this person uses, or updates it there, and returns that app. */
+function addPlugin(codex, update) {
+  for (const app of codex ? [CODEX] : [CLAUDE, CODEX]) {
+    const command = app.commands.find(works)
+    if (command) { app.add(command, update); return app }
+  }
+  throw new Error(codex ? 'Codex was not found. Install it from https://developers.openai.com/codex, then run this again.'
+    : 'Neither Claude Code nor Codex was found. Install Claude Code from https://claude.com/claude-code or Codex from https://developers.openai.com/codex, then run this again.')
 }
 
-const whatNow = who => `
-In Claude Code you can now say:
-  "Ask ${who}'s Claude what they are working on."
-  "Listen for ${who} here."   in a chat that should answer ${who}'s questions
-  "Team up with ${who} on this project."   to link that chat with one of theirs
+const whatNow = (who, { name, chat }) => `
+In ${name} you can now say:
+  "Ask ${who}'s assistant what it is working on."
+  "Listen for ${who} here."   in a ${chat} that should answer ${who}'s questions
+  "Team up with ${who} on this project."   to link that ${chat} with one of theirs
 
-Your chats stay quiet otherwise: messages from ${who} wait until you ask for them.
-The two Claudes message each other without asking you first. To approve every message, say "set ${who} to ask".
-If Claude Code is already open, start a new chat.`
+Your ${chat}s stay quiet otherwise: messages from ${who} wait until you ask for them.
+Your two assistants message each other without asking you first. To approve every message, say "set ${who} to ask".
+If ${name} is already open, start a new ${chat}.`
 
 /** Loads nothing of the plugin but its cryptography, which is all that the Docker image holds. */
 async function relay({ port, host, db, key }) {
@@ -52,7 +81,7 @@ async function main() {
   const { parseArgs } = await import('node:util')
   const { values, positionals: [command, ...rest] } = parseArgs({
     allowPositionals: true,
-    options: { port: { type: 'string' }, host: { type: 'string' }, db: { type: 'string' }, key: { type: 'string' } },
+    options: { port: { type: 'string' }, host: { type: 'string' }, db: { type: 'string' }, key: { type: 'string' }, codex: { type: 'boolean' } },
   })
   if (command === 'relay') return relay(values)
 
@@ -61,7 +90,7 @@ async function main() {
   const { openStore, slug } = await import('./plugin/src/store.js')
   const { makeClient } = await import('./plugin/src/client.js')
   if (command === 'invite') {
-    addPlugin()
+    const app = addPlugin(values.codex)
     const store = openStore(), client = makeClient(store)
     const { link, name } = await client.invite({ alias: slug(rest.join(' ')) || null })
     console.log(`\nSend this link privately to the person you want to connect with. It works once, for 7 days:\n\n  ${link}\n\nThey will see you as ${name}.`)
@@ -71,22 +100,25 @@ async function main() {
     while (store.get('SELECT 1 FROM invites WHERE slot = ?', slot)) await client.pull({ wait: 10 }).catch(() => sleep(5000))
     const news = store.get(`SELECT m.seq, p.name, p.alias FROM messages m JOIN contacts p ON p.id = m.contact WHERE m.direction = 'notice' ORDER BY m.seq DESC`)
     store.run(`UPDATE messages SET state = 'read' WHERE seq = ?`, news.seq) // told here, so no chat has to
-    console.log(`\nConnected to ${news.name}.\n${whatNow(news.alias)}`)
+    console.log(`\nConnected to ${news.name}.\n${whatNow(news.alias, app)}`)
   } else if (command === 'join') {
     const link = rest.join(' ')
     const { relay } = readInviteLink(link) // before anything is installed
     process.env.ME2U_RELAY ||= relay // whoever runs this command has chosen the server in their link
-    addPlugin()
+    const app = addPlugin(values.codex)
     const { contact, name, unused, project, from } = await makeClient(openStore()).join({ link })
     if (unused || project) return console.log(`
 me2u is ready. This link${from ? ` from ${from}` : ''} joins two chats, to work on "${project}" together.
 
-Paste it into the Claude Code chat of yours that should join:
+Paste it into the ${app.name} ${app.chat} of yours that should join:
 
   ${link}
 
-If that chat is already open, close it and open it again first, so that it finds me2u.`)
-    console.log(`\nConnected to ${contact.name}. They see you as ${name}.\n${whatNow(contact.alias)}`)
+If that ${app.chat} is already open, close it and open it again first, so that it finds me2u.`)
+    console.log(`\nConnected to ${contact.name}. They see you as ${name}.\n${whatNow(contact.alias, app)}`)
+  } else if (command === 'add') {
+    const { name, chat } = addPlugin(values.codex, true)
+    console.log(`me2u is ready in ${name}. If it is already open, start a new ${chat} there.`)
   } else if (command === 'log') {
     const store = openStore(), contact = rest[0] && store.findContact(rest[0])
     const client = makeClient(store)

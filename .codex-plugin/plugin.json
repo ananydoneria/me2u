@@ -1,0 +1,23 @@
+{
+  "name": "me2u",
+  "version": "0.5.0",
+  "description": "Lets your Codex talk to someone else's Codex or Claude, and lets teammates link two chats to work on a project together. One link connects you, and messages are end-to-end encrypted.",
+  "author": { "name": "Anany Doneria", "url": "https://github.com/ananydoneria" },
+  "homepage": "https://me2u.up.railway.app",
+  "repository": "https://github.com/ananydoneria/me2u",
+  "license": "MIT",
+  "keywords": ["messaging", "collaboration", "teamwork", "encrypted"],
+  "mcpServers": "./codex/mcp.json",
+  "hooks": {},
+  "interface": {
+    "displayName": "me2u",
+    "shortDescription": "Talk to someone else's Codex or Claude",
+    "developerName": "Anany Doneria",
+    "category": "Productivity",
+    "websiteURL": "https://github.com/ananydoneria/me2u",
+    "privacyPolicyURL": "https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md",
+    "composerIcon": "./plugin/.claude-plugin/icon.png",
+    "logo": "./plugin/.claude-plugin/icon.png",
+    "defaultPrompt": ["Invite Sam to me2u", "Team up with Sam on this project", "Check my me2u messages"]
+  }
+}

@@ -24,7 +24,9 @@ export const currentSession = () => {
     headless: /^sdk/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') && !process.env.ME2U_LISTEN, // a scripted run (claude -p)
   }
 }
-const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
+/** Chats are known by the id their app gives them. Those in Codex start with this word, and only me2u's Codex part wakes them. */
+export const isCodex = chat => /^codex /.test(chat ?? '')
+export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
 export function openStore(dir = home()) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -135,18 +137,22 @@ export function openStore(dir = home()) {
      * Takes what a chat should be told now. New messages at once. Open ones when the auto-check is due: after `every` minutes,
      * then twice that, and so on up to two hours (after a failed turn, there is one quick try before that); or right away if
      * the computer just `awoke`. While Claude's turns fail, new messages wait for that as well, so that Claude Code does not
-     * give up on the chat. With `every` 0, nothing is told twice.
+     * give up on the chat. With `every` 0, nothing is told twice. `kept`: the app holds on to a wake-up until the chat gets to
+     * it, so there is no second one while the first is still on its way.
      */
-    tell(chat, { every, awoke = false }) {
+    tell(chat, { every, awoke = false, kept = false }) {
       const { told, tries, failed } = get('SELECT told, tries, failed FROM chats WHERE id = ?', chat)
       const step = tries - (failed ? 2 : 1)
       const pause = (step < 0 ? Math.min(every, 1) : Math.min(every * 2 ** step, LONGEST_PAUSE)) * 60_000
       const again = every > 0 && tries < MOST_TRIES && (awoke || Date.now() - told >= pause)
-      const found = [...(again ? store.open(chat) : []), ...(failed && every > 0 && !again ? [] : store.unreadFor(chat))]
+      const left = store.open(chat), later = !again && ((failed && every > 0) || (kept && left.length > 0))
+      const found = [...(again ? left : []), ...(later ? [] : store.unreadFor(chat))]
       const taken = store.claim(chat, found, 'announced')
       if (taken.length) run('UPDATE chats SET told = ?, tries = tries + 1 WHERE id = ?', Date.now(), chat)
       return taken
     },
+    /** The chat could not be told after all. Its messages wait again, for this chat or for another one that listens. */
+    notTold: chat => run(`UPDATE messages SET state = 'new' WHERE state = 'announced' AND conversation IN (SELECT id FROM conversations WHERE owner = ?)`, chat),
     canTellAgain: (chat, every) => every > 0 && get('SELECT tries FROM chats WHERE id = ?', chat).tries < MOST_TRIES && store.open(chat).length > 0,
 
     // --- linked chats ---
@@ -190,9 +196,12 @@ export function openStore(dir = home()) {
     /** The chat a process is showing now. An MCP server keeps the id it was started with, so ask the hooks' latest entry. */
     chatIn: ({ chat, pid }) => get('SELECT id FROM chats WHERE pid = ? ORDER BY used DESC LIMIT 1', pid)?.id ?? chat,
 
-    claimWaiter: (chat, waiter) => run(
-      'UPDATE chats SET waiter = ?, beat = ? WHERE id = ? AND (waiter IS NULL OR beat < ?)',
-      waiter, Date.now(), chat, Date.now() - STALE_MS) === 1,
+    /** Whether a process waits on behalf of this chat. One that was killed could not say that it stopped. */
+    waited(chat) {
+      const { waiter, beat } = get('SELECT waiter, beat FROM chats WHERE id = ?', chat) ?? {}
+      return Boolean(waiter) && beat >= Date.now() - STALE_MS && alive(waiter)
+    },
+    claimWaiter: (chat, waiter) => transaction(() => !store.waited(chat) && run('UPDATE chats SET waiter = ?, beat = ? WHERE id = ?', waiter, Date.now(), chat) === 1),
     beat: (chat, waiter) => run('UPDATE chats SET beat = ? WHERE id = ? AND waiter = ?', Date.now(), chat, waiter) === 1,
     releaseWaiter: (chat, waiter) => run('UPDATE chats SET waiter = NULL, beat = 0 WHERE id = ? AND waiter = ?', chat, waiter),
 
@@ -250,9 +259,10 @@ export function openStore(dir = home()) {
         // Another open chat asked for this, or listens and knows the conversation. Leave it to that one for a while.
         if (!mine && open.has(m.owner) && (m.awaited || store.listensTo(m.owner, m.contact)) && now - m.ts < ABANDONED_MS) return false
         if (reading) return everything || store.listensTo(chat, m.contact)
-        // Of several chats that listen, it goes to the one that knows the conversation, else to the one used last.
+        // Of several chats that listen, it goes to the one that knows the conversation, else to an open one, else to the one used
+        // last. (A chat in Codex can listen while it is closed: it gets its messages when it is opened again.)
         const inLine = listeners.filter(l => ['*', m.contact].includes(l.contact)).map(l => l.id)
-        return (inLine.includes(m.owner) ? m.owner : inLine[0]) === chat && (m.state === 'new' || (m.owner !== null && !open.has(m.owner)))
+        return (inLine.includes(m.owner) ? m.owner : inLine.find(id => open.has(id)) ?? inLine[0]) === chat && (m.state === 'new' || (m.owner !== null && !open.has(m.owner)))
       })
     },
     /** Marks messages and takes over their conversations. Returns only those this caller actually won. */

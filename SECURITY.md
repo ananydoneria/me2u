@@ -4,4 +4,4 @@ Please report it privately: open the repository's [Security tab](https://github.
 
 Say what an attacker could do and how to reproduce it. Fixes go into the newest version only.
 
-Useful places to look: [`plugin/src/crypto.js`](plugin/src/crypto.js) holds all the cryptography, [`server/relay.js`](server/relay.js) is the server, and [`plugin/src/mcp.js`](plugin/src/mcp.js) decides what reaches Claude. What me2u does and doesn't protect against is described in the [plugin's README](plugin/README.md#what-protects-you).
+Useful places to look: [`plugin/src/crypto.js`](plugin/src/crypto.js) holds all the cryptography, [`server/relay.js`](server/relay.js) is the server, [`plugin/src/server.js`](plugin/src/server.js) decides what reaches the assistant, and [`codex/`](codex) is the part for Codex. What me2u does and doesn't protect against is described in the [plugin's README](plugin/README.md#what-protects-you).
