@@ -142,7 +142,7 @@ If that ${app.chat} is already open, close it and open it again first, so that i
       if (!posts.length) console.log('Nothing has been shared yet.')
       return
     }
-    try { while (await client.pull()); } catch (err) { console.error(err.message) } // nothing may have collected new ones yet
+    await client.pullAll().catch(err => console.error(err.message)) // nothing may have collected new ones yet
     const rows = store.all(`
       SELECT m.*, c.topic, p.alias FROM messages m LEFT JOIN conversations c ON c.id = m.conversation
       LEFT JOIN contacts p ON p.id = m.contact WHERE m.direction != 'notice' AND (? IS NULL OR m.contact = ?) ORDER BY m.seq`,

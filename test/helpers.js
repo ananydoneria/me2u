@@ -29,6 +29,12 @@ export function world(t) {
       cleanups.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
       return { name, dir, store, client: makeClient(store) }
     },
+    /** The same person in another program, which knows only what is in the database. */
+    reopen({ name, dir }) {
+      const store = openStore(dir)
+      cleanups.push(() => store.close())
+      return { name, dir, store, client: makeClient(store) }
+    },
     async pair(a, b) {
       const { link } = await a.client.invite({ name: a.name })
       await b.client.join({ link, name: b.name })

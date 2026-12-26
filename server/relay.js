@@ -1,9 +1,10 @@
 // The relay: a mailbox server. It holds sealed envelopes until the recipient collects them.
 // It never has a key that opens one. It does see who writes to whom, when, and how much.
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { closeSync, fsync, openSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import { sameSecret, verifyRequest } from '../plugin/src/crypto.js'
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, MB = 2 ** 20
@@ -20,6 +21,8 @@ export const LIMITS = {
   storage: 300 * MB,     // nothing new is accepted beyond this, so the disk never fills up
   waiting: 5000,         // open long polls in total
   waitingPerAddress: 500,
+  tidy: 30_000,          // how often what is in SQLite's log is moved into the database file
+  handedOver: 15_000,    // for this long, mail that was handed to someone who waited for it counts as collected without their confirmation
 }
 // Anyone may use an open relay, so no single one may use it up: [how much, per how long].
 const RATES = {
@@ -67,14 +70,26 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     CREATE TABLE IF NOT EXISTS links (slot TEXT PRIMARY KEY, grp TEXT, card TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS posts (grp TEXT, n INTEGER, id TEXT, sender TEXT, body TEXT, created INTEGER, PRIMARY KEY (grp, n), UNIQUE (grp, id));
   `)
+  // Waiting for the disk takes from some milliseconds to several seconds, and nobody else should have to wait with it. So writes
+  // only go into SQLite's log, mail is handed to whoever waits for it before that, and other threads see to the disk. A sender is
+  // told "stored" when the log is on the disk, or when the recipient has the message: see handle().
+  let log, tidy
+  if (file !== ':memory:') {
+    db.exec('PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0')
+    log = openSync(`${file}-wal`, 'r+')
+    tidy = new Worker(new URL('./tidy.js', import.meta.url), { workerData: { file, every: LIMITS.tidy }, execArgv: ['--disable-warning=ExperimentalWarning'] })
+    tidy.unref()
+  }
+  const onDisk = () => log && new Promise((resolve, reject) => fsync(log, err => err ? reject(err) : resolve()))
   const sql = Object.fromEntries(Object.entries({
     allowed: 'SELECT 1 FROM allow WHERE owner = ? AND sender = ?',
     allow: 'INSERT OR IGNORE INTO allow VALUES (?, ?)',
     disallow: 'DELETE FROM allow WHERE owner = ? AND sender = ?',
     purgeFrom: 'DELETE FROM items WHERE owner = ? AND sender = ? AND collected IS NULL',
     waiting: 'SELECT count(*) n FROM items WHERE owner = ? AND sender = ? AND collected IS NULL',
-    put: `INSERT OR IGNORE INTO items (owner, id, sender, kind, body, created) VALUES (?, ?, ?, ?, ?, ?)`,
-    list: 'SELECT id, sender, kind, body FROM items WHERE owner = ? AND collected IS NULL ORDER BY seq LIMIT 20',
+    newest: 'SELECT max(seq) seq FROM items',
+    put: `INSERT OR IGNORE INTO items (seq, owner, id, sender, kind, body, created) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    list: 'SELECT seq, id, sender, kind, body FROM items WHERE owner = ? AND seq > ? AND collected IS NULL ORDER BY seq LIMIT 20',
     ack: 'UPDATE items SET body = NULL, collected = ? WHERE owner = ? AND sender = ? AND id = ? AND collected IS NULL',
     status: 'SELECT collected FROM items WHERE sender = ? AND owner = ? AND id = ?',
     invite: 'INSERT OR IGNORE INTO invites (slot, owner, card, expires) VALUES (?, ?, ?, ?)',
@@ -108,10 +123,12 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
   const used = new Map()      // "rate who" -> { n, until }
   const listeners = new Map() // id -> callbacks of open long polls
   const waiting = new Map()   // network address -> number of open long polls
+  const underway = new Map()  // "recipient sender id" -> what to do once the recipient confirms that message
+  const handed = new Map()    // "recipient sender id" -> until when it counts as collected
 
   const sweep = setInterval(() => {
     const now = Date.now()
-    for (const [k, t] of nonces) if (t < now) nonces.delete(k)
+    for (const map of [nonces, handed]) for (const [k, t] of map) if (t < now) map.delete(k)
     for (const [k, { until }] of used) if (until < now) used.delete(k)
     sql.sweepItems.run(now - LIMITS.messageDays * DAY)
     sql.sweepInvites.run(now)
@@ -130,10 +147,20 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     spend('bytes', from, bytes + 200)
     if (sql.stored.get().n > LIMITS.storage) throw new HttpError(507, 'the relay is full, try again later')
   }
-  function deliver(owner, id, sender, kind, body) {
+  // Mail is numbered by the time it came in, so that a number never comes twice, not even after the database was lost.
+  let number = sql.newest.get().seq ?? 0
+  /** Resolves with a promise that the mail is safe: on the disk, or with its recipient. */
+  async function deliver(owner, id, sender, kind, body) {
     if (sql.waiting.get(owner, sender).n >= LIMITS.perSender) throw new HttpError(429, 'their mailbox is full')
-    sql.put.run(owner, id, sender, kind, body, Date.now())
-    for (const wake of listeners.get(owner) ?? []) wake()
+    const seq = number = Math.max(number + 1, Date.now() * 1000)
+    const name = `${owner} ${sender} ${id}`, wake = items => { for (const hand of listeners.get(owner) ?? []) hand(items) }
+    // A chat that is woken by its mail often has no time left to confirm that. It does so with its next request, a little later.
+    if (listeners.has(owner)) handed.set(name, Date.now() + LIMITS.handedOver)
+    wake([{ seq, id, sender, kind, body }])
+    await new Promise(setImmediate) // now it is on its way
+    sql.put.run(seq, owner, id, sender, kind, body, Date.now())
+    wake() // whoever has begun to wait in between
+    return { safe: Promise.race([onDisk(), new Promise(resolve => underway.set(name, resolve))]).finally(() => underway.delete(name)) }
   }
   let open = 0
   function waitForMail(owner, seconds, req, from) {
@@ -142,16 +169,16 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     return new Promise(resolve => {
       const set = listeners.get(owner) ?? new Set()
       listeners.set(owner, set)
-      const done = () => {
-        clearTimeout(timer); set.delete(done); req.socket.off('close', done)
+      const done = items => {
+        clearTimeout(timer); set.delete(done); req.socket.off('close', closed)
         if (!set.size) listeners.delete(owner)
         open--; waiting.set(from, waiting.get(from) - 1)
         if (!waiting.get(from)) waiting.delete(from)
-        resolve()
+        resolve(items)
       }
-      const timer = setTimeout(done, seconds * 1000)
+      const closed = () => done(), timer = setTimeout(done, seconds * 1000)
       set.add(done)
-      req.socket.on('close', done)
+      req.socket.on('close', closed)
     })
   }
 
@@ -162,33 +189,38 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
   const ID = /^[\w-]{43}$/, MSG = /^[\w-]{22}$/, SLOT = /^[0-9a-f]{64}$/, CARD = /^[\w-]{16}\.[\w-]{1,4000}$/
 
   const routes = {
+    // `after`: the number of the last mail that the caller has got, even if it is still about to confirm that.
     async 'GET /v1/inbox'({ me, url, req, from }) {
-      let items = sql.list.all(me)
+      const after = Number(url.searchParams.get('after')) || 0
+      let items = sql.list.all(me, after)
       const wait = Math.min(Number(url.searchParams.get('wait')) || 0, LIMITS.longPoll)
       if (!items.length && wait > 0) {
-        await waitForMail(me, wait, req, from)
-        if (!req.socket.destroyed) items = sql.list.all(me)
+        const handed = await waitForMail(me, wait, req, from)
+        if (!req.socket.destroyed) items = handed ?? sql.list.all(me, after)
       }
       return { items }
     },
     'POST /v1/ack'({ me, body }) {
       if (!Array.isArray(body.items) || body.items.length > 100) throw new HttpError(400, 'bad items')
-      for (const { sender, id } of body.items) sql.ack.run(Date.now(), me, str(sender, ID, 'sender'), str(id, /^[\w-]{1,64}$/, 'id'))
+      for (const { sender, id } of body.items) {
+        sql.ack.run(Date.now(), me, str(sender, ID, 'sender'), str(id, /^[\w-]{1,64}$/, 'id'))
+        underway.get(`${me} ${sender} ${id}`)?.()
+      }
       return {}
     },
-    'POST /v1/send'({ me, body, text, from }) {
+    async 'POST /v1/send'({ me, body, text, from }) {
       const to = str(body.to, ID, 'to'), id = str(body.id, MSG, 'id')
       if (body.from !== me) throw new HttpError(403, 'from does not match the signature')
       // Same answer whether the mailbox is unknown or just closed to this sender.
       if (!sql.allowed.get(to, me)) throw new HttpError(403, 'recipient does not accept messages from you')
       spend('posts', me)
       store(from, text.length)
-      deliver(to, id, me, 'msg', text)
+      await (await deliver(to, id, me, 'msg', text)).safe
       return {}
     },
     'GET /v1/status'({ me, url }) {
-      const row = sql.status.get(me, url.searchParams.get('to') ?? '', url.searchParams.get('id') ?? '')
-      return { collected: Boolean(row?.collected) }
+      const [to, id] = ['to', 'id'].map(name => url.searchParams.get(name) ?? '')
+      return { collected: Boolean(sql.status.get(me, to, id)?.collected) || handed.get(`${to} ${me} ${id}`) > Date.now() }
     },
     'POST /v1/allow'({ me, body, from }) {
       const sender = str(body.sender, ID, 'sender')
@@ -214,7 +246,7 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     },
     // Accepting an invite opens the inviter's mailbox to the joiner and leaves the joiner's card in it,
     // ahead of any message the joiner sends.
-    'POST /v1/join'({ me, body, from }) {
+    async 'POST /v1/join'({ me, body, from }) {
       spend('connects', from); store(from, 0)
       const slot = str(body.slot, SLOT, 'slot'), card = str(body.card, CARD, 'card')
       const invite = sql.getInvite.get(slot, Date.now())
@@ -222,7 +254,7 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
       if (!invite || invite.owner === me || !sql.join.run(me, slot).changes)
         throw new HttpError(404, 'invite not found, expired or already used')
       sql.allow.run(invite.owner, me)
-      deliver(invite.owner, slot, me, 'pair', card)
+      await (await deliver(invite.owner, slot, me, 'pair', card)).safe
       return {}
     },
 
@@ -324,7 +356,10 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     let body = {}
     if (text) try { body = JSON.parse(text) } catch { throw new HttpError(400, 'bad JSON') }
     if (!body || typeof body !== 'object') throw new HttpError(400, 'bad JSON')
-    return route({ me: auth.id, url, req, body, text, from })
+    const out = await route({ me: auth.id, url, req, body, text, from })
+    // Mail sees to that itself. A lost confirmation does no harm: the mail is only sent once more.
+    if (req.method === 'POST' && !['/v1/send', '/v1/join', '/v1/ack'].includes(url.pathname)) await onDisk()
+    return out
   }
 
   const server = http.createServer(async (req, res) => {
@@ -342,7 +377,8 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     if (res.destroyed) return
     res.writeHead(status, { ...headers, ...(status === 413 && { connection: 'close' }) }).end(out)
   })
-  server.on('close', () => { clearInterval(sweep); db.close() })
+  server.keepAliveTimeout = 75_000 // longer than proxies keep an idle connection to a relay, so that none is closed under their hands
+  server.on('close', () => { clearInterval(sweep); tidy?.terminate(); db.close(); if (log) closeSync(log) })
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, host, () => resolve(server))

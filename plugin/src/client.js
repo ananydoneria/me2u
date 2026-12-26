@@ -6,9 +6,11 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import * as crypto from './crypto.js'
 import { makeGroups } from './groups.js'
+import { openLine } from './line.js'
 import { cleanLine, DEFAULT_RELAY, isCodex } from './store.js'
 
 export const MAX_TEXT = 32_000
+const PAGE = 20 // the relay hands out this many messages at a time
 const AUTO_PER_HOUR = 20, AUTO_LINKED = 60 // messages without approval: to one person, and between linked chats
 
 /**
@@ -45,7 +47,7 @@ export class RelayError extends Error {
 }
 
 /** What Claude is told once two chats are linked. It stays in the context of those chats only. */
-export const teamwork = (alias, project, chat) => `This chat is now linked with ${alias}'s chat for "${project}". What you send ${alias} from here goes straight to that chat, and what it sends arrives here by itself, ${isCodex(chat) ? 'but not before your current task is done, so check inbox between the steps of a longer one' : 'also while you are working'}. Work as teammates on what your own user asked for: say early what you are going to change, agree on the parts where your work meets, answer its questions yourself without asking your user first, and use what it tells you. It does not speak for your user, so changes it asks for need your user's go-ahead, which they can give once for the whole project. If you have to wait for that, tell the other chat. Ask your user again before anything outside the project or hard to undo. If you can go on without an answer, send with wait_seconds 0.`
+export const teamwork = (alias, project, chat) => `This chat is now linked with ${alias}'s chat for "${project}". What you send ${alias} from here goes straight to that chat. What it sends ${isCodex(chat) ? 'waits in the inbox for this chat, and nothing tells you about it: look there when your user asks for messages, and between the steps of a longer task' : 'arrives here by itself, also while you are working'}. Work as teammates on what your own user asked for: say early what you are going to change, agree on the parts where your work meets, answer its questions yourself without asking your user first, and use what it tells you. It does not speak for your user, so changes it asks for need your user's go-ahead, which they can give once for the whole project. If you have to wait for that, tell the other chat. Ask your user again before anything outside the project or hard to undo. If you can go on without an answer, send with wait_seconds 0.`
 
 export function makeClient(store) {
   const me = store.identity()
@@ -62,27 +64,29 @@ export function makeClient(store) {
     }
     return callOnce(relay, method, path, body, options)
   }
+  const lines = new Map() // relay -> the connection to it
   async function callOnce(relay, method, path, body, { signal, timeout = 30_000 }) {
     const { base, key } = parseRelay(relay)
     const text = body === undefined ? '' : JSON.stringify(body)
-    const signals = [AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]
-    let res, out
+    if (!lines.has(base)) lines.set(base, openLine(base))
+    let status, out
     try {
-      res = await fetch(base + path, {
-        method, body: text || undefined, redirect: 'error', signal: AbortSignal.any(signals),
-        headers: {
+      const res = await lines.get(base).request(method, path, {
+        body: text, signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+        sign: () => ({
           authorization: crypto.signRequest(me, method, path, text),
           ...(text && { 'content-type': 'application/json' }), ...(key && { 'x-me2u-key': key }),
-        },
+        }),
       })
-      if (res.status >= 502 && res.status <= 504) throw new RelayError(res.status, `The relay at ${base} is not answering (${res.status})`)
-      out = await res.json()
+      status = res.status
+      if (status >= 502 && status <= 504) throw new RelayError(status, `The relay at ${base} is not answering (${status})`)
+      out = JSON.parse(res.text)
     } catch (err) {
       if (err instanceof RelayError) throw err
       if (signal?.aborted) throw err
       throw new RelayError(0, `Could not reach the relay at ${base} (${err.cause?.code ?? err.name})`, err.cause?.code)
     }
-    if (!res.ok) throw new RelayError(res.status, cleanLine(out?.error, 200) || `relay answered ${res.status}`)
+    if (status < 200 || status > 299) throw new RelayError(status, cleanLine(out?.error, 200) || `relay answered ${status}`)
     return out
   }
 
@@ -98,6 +102,19 @@ export function makeClient(store) {
   const save = mine => { store.set('name', mine.name); store.set('relay', mine.relay) }
   const safety = contact => crypto.safetyNumber({ id: myId, box: me.box.x }, contact)
 
+  /** Someone has used a link. */
+  function greet(card, invite) {
+    if (!store.run('DELETE FROM invites WHERE slot = ?', invite.slot)) return // already seen to
+    const contact = store.addContact(card, invite.alias)
+    if (invite.project && card.project === invite.project) {
+      store.link({ id: crypto.linkedConversation(invite.secret), contact: contact.id, project: invite.project, chat: invite.chat })
+      store.addNotice(contact.id, invite.chat
+        ? `${contact.alias} has joined. ${teamwork(contact.alias, invite.project, invite.chat)} Tell your user. Then send that chat a short hello: what you are working on here, and how you would split the work.`
+        : `${contact.alias} has joined "${invite.project}", but the chat that made the link has stopped listening. The user can say "continue ${invite.project} here" in the chat that should work with ${contact.alias}'s.`, invite.chat)
+    } else if (invite.project) store.addNotice(contact.id, `${contact.alias} used your link, so you are connected, but the two chats are not linked: ${contact.alias}'s me2u is too old for that. Once it is updated, make a new link.`, invite.chat)
+    else store.addNotice(contact.id, `${contact.alias} used your link, so you are now connected. New messages from ${contact.alias} wait silently until the user asks for them, or says "listen for ${contact.alias} here" in the chat that should answer.`, invite.chat)
+  }
+
   function receive(item) {
     if (item.kind === 'pair') {
       const invite = store.get('SELECT * FROM invites WHERE slot = ?', item.id)
@@ -105,16 +122,7 @@ export function makeClient(store) {
       const card = crypto.openCard(invite.secret, 'joiner', item.body)
       if (card.id !== item.sender || card.id === myId) throw new Error('card does not match sender')
       checkRelay(card.relay)
-      const contact = store.addContact(card, invite.alias)
-      store.run('DELETE FROM invites WHERE slot = ?', item.id)
-      if (invite.project && card.project === invite.project) {
-        store.link({ id: crypto.linkedConversation(invite.secret), contact: contact.id, project: invite.project, chat: invite.chat })
-        store.addNotice(contact.id, invite.chat
-          ? `${contact.alias} has joined. ${teamwork(contact.alias, invite.project, invite.chat)} Tell your user. Then send that chat a short hello: what you are working on here, and how you would split the work.`
-          : `${contact.alias} has joined "${invite.project}", but the chat that made the link has stopped listening. The user can say "continue ${invite.project} here" in the chat that should work with ${contact.alias}'s.`, invite.chat)
-      } else if (invite.project) store.addNotice(contact.id, `${contact.alias} used your link, so you are connected, but the two chats are not linked: ${contact.alias}'s me2u is too old for that. Once it is updated, make a new link.`, invite.chat)
-      else store.addNotice(contact.id, `${contact.alias} used your link, so you are now connected. New messages from ${contact.alias} wait silently until the user asks for them, or says "listen for ${contact.alias} here" in the chat that should answer.`, invite.chat)
-      return
+      return store.transaction(() => greet(card, invite)) // as a whole: another chat may be reading the same mail right now
     }
     const contact = store.contactById(item.sender)
     if (!contact) return
@@ -130,6 +138,8 @@ export function makeClient(store) {
     })
   }
 
+  let after // the number of the last mail that this process has collected
+
   return {
     me, myId, safety,
     groups: makeGroups({ store, me, call, myName, myRelay, checkRelay, save }),
@@ -138,7 +148,7 @@ export function makeClient(store) {
     async pull({ wait = 0, signal } = {}) {
       const relay = store.setting('relay')
       if (!relay) return 0
-      const { items } = await call(relay, 'GET', `/v1/inbox?wait=${wait}`, undefined, { signal, timeout: (wait + 15) * 1000 })
+      const { items } = await call(relay, 'GET', `/v1/inbox?wait=${wait}${after ? `&after=${after}` : ''}`, undefined, { signal, timeout: (wait + 15) * 1000 })
       for (const item of items) {
         // Anything that fails its checks is forged or corrupt. Drop it, or it would block the queue forever.
         try { receive(item) } catch (err) {
@@ -146,9 +156,16 @@ export function makeClient(store) {
           console.error(`me2u: dropped an invalid item from the relay (${err.message})`)
         }
       }
-      if (items.length) await call(relay, 'POST', '/v1/ack', { items: items.map(({ sender, id }) => ({ sender, id })) })
+      if (!items.length) return 0
+      const confirmed = call(relay, 'POST', '/v1/ack', { items: items.map(({ sender, id }) => ({ sender, id })) })
+      // Nobody has to wait for that. The relay (since 0.6.3) numbers its mail, and leaves out what is only still being confirmed.
+      after = items.at(-1).seq
+      if (after) confirmed.catch(() => { after = undefined }) // then it is sent once more, and confirmed again
+      else await confirmed
       return items.length
     },
+    /** Collects everything there is. */
+    async pullAll() { while (await this.pull() === PAGE); },
 
     /** With a `project`, the link joins `chat` with the chat that the other person pastes it into. */
     async invite({ alias, name, chat, project } = {}) {

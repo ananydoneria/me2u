@@ -1,10 +1,12 @@
 // me2u in Codex, with a stand-in for the codex command. What the real one does with a queued message was tried by hand.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { waitingSessions, wakes } from '../codex/sessions.js'
 import { file, sleep, until, world } from './helpers.js'
 
 const calls = person => existsSync(join(person.dir, 'codex.log')) ? readFileSync(join(person.dir, 'codex.log'), 'utf8').trim().split('\n') : []
@@ -24,10 +26,13 @@ cd "${person.dir}"
 if [ "$1" = app-server ]; then [ -e busy ] && item='{"input":[{"type":"text","text":"me2u: 1 new message"}]}'; echo '{"id":1,"result":{"data":['"$item"']}}'; exit; fi
 echo "$*" >> codex.log
 [ "$2" = list ] && if [ -e installed ]; then echo '{"installed":[{"name":"me2u","enabled":true}]}'; else echo '{"installed":[]}'; fi
-[ "$1" = queue ] && [ -e archived ] && exit 1
+if [ "$1" = queue ]; then
+  if [ -e old ]; then /bin/cat old >&2; exit 2; fi
+  if [ -e archived ]; then echo 'Error: No active session found.' >&2; exit 1; fi
+fi
 exit 0
 `, { mode: 0o755 })
-  const env = { ...process.env, HOME: person.dir, ME2U_HOME: person.dir, PATH: `${person.dir}:${process.env.PATH}` }
+  const env = { ...process.env, HOME: person.dir, CODEX_HOME: join(person.dir, '.codex'), ME2U_HOME: person.dir, PATH: person.dir }
   for (const name of Object.keys(env)) if (name.startsWith('CLAUDE')) delete env[name]
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', file('codex/server.js')], { env, stdio: ['pipe', 'pipe', 'inherit'] })
   t.after(() => child.kill('SIGKILL'))
@@ -59,12 +64,67 @@ async function friends(t) {
   return { w, ann, bob, async say(text, conversation) { await bob.client.pull(); await bob.client.send(bob.store.contacts()[0], { text, conversation, expectsReply: false, owner: 'x' }) } }
 }
 
-test('a Codex session is woken through codex queue: only the right one, and not again before it has read', { timeout: 40_000 }, async t => {
+// Start both entry points independently. A waiter started by the server inherits its choice of folder.
+for (const entry of ['server', 'wait']) {
+  for (const profile of ['shared', 'separate', 'explicit']) {
+    test(`codex/${entry}.js opens only the ${profile} me2u database`, async t => {
+      const dir = mkdtempSync(join(tmpdir(), 'me2u-home-'))
+      t.after(() => rmSync(dir, { recursive: true, force: true }))
+      const shared = join(dir, '.me2u'), separate = join(shared, 'codex'), explicit = join(dir, 'custom')
+      if (profile !== 'shared') mkdirSync(separate, { recursive: true })
+      const env = {
+        ...process.env, HOME: dir, USERPROFILE: dir, CODEX_HOME: join(dir, '.codex'),
+        ME2U_RELAY: await world(t).relay(), ME2U_HOME: profile === 'explicit' ? explicit : undefined,
+      }
+      const args = ['--disable-warning=ExperimentalWarning', file(`codex/${entry}.js`), String(process.pid)]
+      await new Promise((resolve, reject) => {
+        const child = execFile(process.execPath, args, { env, timeout: 5000 }, err => err ? reject(err) : resolve())
+        child.stdin.end() // the server exits on EOF, and the waiter has no sessions to wake
+      })
+      const opened = [shared, separate, explicit].filter(path => existsSync(join(path, 'me2u.db')))
+      assert.deepEqual(opened, [{ shared, separate, explicit }[profile]])
+    })
+  }
+}
+
+test('a late reply waits in the inbox without starting a Codex waiter', async t => {
+  const { ann, say } = await friends(t), app = codex(t, ann)
+  const { conversation } = await app.call('quiet', 'send', { to: 'bob', message: 'which port?', wait_seconds: 0 })
+  assert.deepEqual(waitingSessions(ann.store), [])
+  assert.match(wakes(ann.store, 'codex quiet'), /waits in the inbox/)
+  await say('8443', conversation)
+  await sleep(500)
+  assert.equal(waiter(ann), undefined)
+  assert.deepEqual(texts(await app.call('quiet', 'inbox')), ['8443'])
+  assert.deepEqual(calls(ann), [])
+})
+
+test('using an invitation and writing to its linked chat do not start a Codex waiter', async t => {
+  const { ann, bob, say } = await friends(t), app = codex(t, ann)
+  const { link } = await app.call('team', 'invite', { project: 'orders' })
+  assert.deepEqual(waitingSessions(ann.store), [])
+  await bob.client.join({ link, chat: 'x' })
+  const { id } = bob.store.findProject('orders')
+  await say('first', id)
+  const inbox = await app.call('team', 'inbox')
+  assert.match(inbox.notices[0], /bob has joined/)
+  assert.deepEqual(texts(inbox), ['first'])
+  await say('second', id)
+  await ann.client.pull()
+  assert.deepEqual(waitingSessions(ann.store), [])
+  await sleep(500)
+  assert.equal(waiter(ann), undefined)
+  assert.deepEqual(texts(await app.call('team', 'inbox')), ['second'])
+  assert.deepEqual(calls(ann), [])
+})
+
+test('only a Codex session that listens is woken, and not again before it has read', { timeout: 40_000 }, async t => {
   const { ann, say } = await friends(t), app = codex(t, ann)
   await app.call('other', 'contacts')
   await sleep(500)
   assert.equal(waiter(ann), undefined, 'nothing runs in the background before a session waits for something')
-  await app.call('listening', 'listen', { on: true })
+  await app.call('listening', 'listen', { on: true, contact: 'bob' })
+  assert.equal(wakes(ann.store, 'codex listening'), true)
   await say('one')
   await until(() => calls(ann).length === 1)
   await say('two')
@@ -75,11 +135,14 @@ test('a Codex session is woken through codex queue: only the right one, and not 
   await say('three')
   await until(() => calls(ann).length === 2)
 
-  const { conversation, note } = await app.call('other', 'send', { to: 'bob', message: 'which port?', wait_seconds: 0 })
-  assert.match(note, /You will be woken when a reply arrives/)
+  const { conversation } = await app.call('other', 'send', { to: 'bob', message: 'which port?', wait_seconds: 0 })
   await say('8443', conversation)
-  await until(() => calls(ann).length === 3)
-  assert.deepEqual(calls(ann).slice(1), [WOKEN('listening'), WOKEN('other')])
+  await until(() => ann.store.get("SELECT 1 FROM messages WHERE text = '8443'"))
+  assert.deepEqual(waitingSessions(ann.store), ['codex listening'])
+  assert.deepEqual(texts(await app.call('other', 'inbox')), ['8443'])
+  assert.deepEqual(calls(ann), [WOKEN('listening'), WOKEN('listening')])
+  await app.call('listening', 'listen', { on: false })
+  await until(() => !waiter(ann), 9000)
 })
 
 test('a wake-up is repeated if nobody reads the message, but not while Codex is busy and still has the first one', { timeout: 40_000 }, async t => {
@@ -96,6 +159,51 @@ test('a wake-up is repeated if nobody reads the message, but not while Codex is 
   await until(() => calls(ann).length === 2)
 })
 
+for (const error of ['', "error: unrecognized subcommand 'queue'", "error: unexpected argument '--thread' found"]) {
+  test(`a wake-up waits for Codex to be repaired: ${error || 'command missing'}`, { timeout: 20_000 }, async t => {
+    const { ann, bob, say } = await friends(t), app = codex(t, ann)
+    const command = join(ann.dir, 'codex'), old = join(ann.dir, 'old')
+    if (error) writeFileSync(old, error)
+    else renameSync(command, command + '.off')
+    await app.call('s', 'listen', { on: true })
+    await say('one')
+    await until(() => ann.store.setting('codex_wake_problem') && ann.store.get("SELECT 1 FROM messages WHERE direction = 'in' AND state = 'new'"))
+    assert.match(wakes(ann.store, 'codex s'), error ? /no queue command.*Update Codex/ : /could not start.*PATH/)
+    assert.match(wakes(ann.store, 'codex s'), /Messages wait until you ask/)
+    assert.match(wakes(ann.store, 'codex quiet'), /waits in the inbox/)
+    assert.equal(bob.store.setting('codex_wake_problem'), undefined)
+    if (error) rmSync(old)
+    else renameSync(command + '.off', command)
+    await sleep(1500)
+    assert.equal(calls(ann).length, error ? 1 : 0, 'no immediate retries')
+    process.kill(waiter(ann).pid) // restart instead of waiting ten minutes
+    await until(() => wakes(ann.store, 'codex s') === true, 9000)
+    assert.equal(calls(ann).at(-1), WOKEN('s'))
+    assert.deepEqual(texts(await app.call('s', 'inbox')), ['one'])
+  })
+}
+
+test('a broken queue backs off across chats and each can still read its own reply', { timeout: 20_000 }, async t => {
+  // Each open chat has its own MCP process. Two IDs on one process would make the first chat look closed.
+  const { ann, say } = await friends(t), first = codex(t, ann), second = codex(t, ann)
+  await first.call('a', 'listen', { on: true })
+  await second.call('b', 'listen', { on: true })
+  const ask = { to: 'bob', message: 'hello', wait_seconds: 0 }
+  const a = await first.call('a', 'send', ask), b = await second.call('b', 'send', ask)
+  writeFileSync(join(ann.dir, 'old'), "error: unknown command 'queue'")
+  await say('first', a.conversation)
+  await until(() => wakes(ann.store, 'codex a') !== true)
+  await say('second', b.conversation)
+  await until(() => ann.store.get("SELECT tries FROM chats WHERE id = 'codex b'").tries > 0 &&
+    ann.store.get("SELECT 1 FROM messages WHERE text = 'second' AND state = 'new'"), 9000)
+  assert.deepEqual(calls(ann), [WOKEN('a')])
+  assert.deepEqual(texts(await second.call('b', 'inbox')), ['second'])
+  assert.deepEqual(texts(await first.call('a', 'inbox')), ['first'])
+  await first.call('a', 'listen', { on: false })
+  await second.call('b', 'listen', { on: false })
+  await until(() => !waiter(ann), 9000) // no waiter left sleeping through the retry delay
+})
+
 test('a message for an archived Codex session arrives once the session is back', { timeout: 40_000 }, async t => {
   const { ann, say } = await friends(t), app = codex(t, ann), archived = join(ann.dir, 'archived')
   await app.call('s', 'listen', { on: true })
@@ -104,6 +212,8 @@ test('a message for an archived Codex session arrives once the session is back',
   await until(() => calls(ann).length === 1)
   await sleep(2500)
   assert.equal(calls(ann).length, 1, 'it is not tried again and again')
+  assert.equal(wakes(ann.store, 'codex s'), true)
+  assert.equal(ann.store.get("SELECT state FROM messages WHERE direction = 'in'").state, 'new')
   rmSync(archived)
   process.kill(waiter(ann).pid) // its next try is minutes away, but another one starts at once
   await until(() => calls(ann).length === 2, 9000)

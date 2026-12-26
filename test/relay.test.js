@@ -1,13 +1,15 @@
 // What the relay, and people who are not your contacts, cannot do; and what survives a small, unreliable host.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import fs, { mkdtempSync, rmSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import * as crypto from '../plugin/src/crypto.js'
 import { LIMITS, startRelay } from '../server/relay.js'
-import { world } from './helpers.js'
+import { sleep, until, world } from './helpers.js'
 
 const identity = () => { const me = crypto.newIdentity(); return { me, card: { id: crypto.idOf(me), box: me.box.x } } }
 const contact = (p, name) => p.store.findContact(name)
@@ -129,6 +131,65 @@ test('no single person can use up an open relay', async t => {
   assert.equal(await allow('10.0.0.1'), 507)
 })
 
+test('what the server has written reaches its database file, without the log that it goes into first', async t => {
+  const w = world(t), dir = mkdtempSync(join(tmpdir(), 'me2u-relay-')), db = join(dir, 'relay.db'), { tidy } = LIMITS
+  t.after(() => { LIMITS.tidy = tidy; rmSync(dir, { recursive: true, force: true }) })
+  LIMITS.tidy = 50
+  const relay = await w.relay({ db }), { me } = identity()
+  for (let i = 0; i < 20; i++) assert.equal(await post(relay, me, '/v1/allow', { sender: identity().card.id, allow: true }), 200)
+  await until(() => {
+    fs.copyFileSync(db, join(dir, 'copy.db'))
+    const copy = new DatabaseSync(join(dir, 'copy.db'))
+    try { return copy.prepare('SELECT count(*) n FROM allow').get().n === 20 } catch { return false } finally { copy.close() }
+  })
+})
+
+test('a message is with whoever waits for it before the disk has it, and its sender is told once it is safe', async t => {
+  const w = world(t), dir = mkdtempSync(join(tmpdir(), 'me2u-relay-')), db = join(dir, 'relay.db'), slow = 700
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  await w.relay({ db })
+  const [ann, bob] = ['ann', 'bob'].map(w.person), text = p => p.store.all(`SELECT text FROM messages WHERE direction = 'in' ORDER BY seq`).map(m => m.text)
+  await w.pair(ann, bob)
+  const real = fs.fsync
+  t.after(() => { fs.fsync = real; syncBuiltinESMExports() })
+  fs.fsync = (fd, done) => real(fd, err => setTimeout(done, slow, err)) // a disk that takes its time, as real ones do every now and then
+  syncBuiltinESMExports()
+  const send = async text => { const start = Date.now(), sent = await bob.client.send(contact(bob, 'ann'), { text, owner: 1 }); return { ...sent, took: Date.now() - start } }
+
+  let waiting = ann.client.pull({ wait: 5 })
+  await sleep(200)
+  const start = Date.now(), sending = send('while Ann waits')
+  await waiting
+  assert.ok(Date.now() - start < slow / 2, `arrived after ${Date.now() - start} ms`)
+  assert.deepEqual(text(ann), ['while Ann waits'])
+  assert.ok((await sending).took < slow, 'Ann has it, so it is safe')
+  assert.ok((await send('while Ann is away')).took >= slow, 'only the disk has it, so it has to be on the disk')
+  await ann.client.pull()
+  assert.deepEqual(text(ann), ['while Ann waits', 'while Ann is away'])
+
+  // Woken by a message, a program may end before it has confirmed that. The sender hears that it was handed over all the same.
+  const fetching = globalThis.fetch
+  t.after(() => { globalThis.fetch = fetching })
+  globalThis.fetch = (url, init) => String(url).endsWith('/v1/ack') ? new Promise(() => {}) : fetching(url, init)
+  waiting = ann.client.pull({ wait: 5 })
+  await sleep(200)
+  const { messageId } = await send('and she is gone')
+  await waiting
+  const again = Date.now()
+  assert.equal(await ann.client.pull({ wait: 1 }), 0, 'she does not get it again while that is still open')
+  assert.ok(Date.now() - again > 900)
+  assert.equal(await bob.client.collected(contact(bob, 'ann'), messageId), true)
+  const { handedOver } = LIMITS, { now } = Date
+  t.after(() => { Date.now = now })
+  Date.now = () => now() + handedOver
+  assert.equal(await bob.client.collected(contact(bob, 'ann'), messageId), false, 'but not for long without a confirmation')
+  Date.now = now
+  globalThis.fetch = fetching
+  await w.reopen(ann).client.pull()
+  assert.equal(await bob.client.collected(contact(bob, 'ann'), messageId), true)
+  assert.deepEqual(text(ann), ['while Ann waits', 'while Ann is away', 'and she is gone'], 'and nothing arrives twice')
+})
+
 test('contacts, open links and waiting messages survive a restart', async t => {
   const w = world(t), dir = mkdtempSync(join(tmpdir(), 'me2u-relay-')), db = join(dir, 'relay.db')
   const stop = server => new Promise(r => { server.close(r); server.closeAllConnections() })
@@ -147,6 +208,13 @@ test('contacts, open links and waiting messages survive a restart', async t => {
   await restart()
   await ann.client.pull()
   assert.deepEqual(ann.store.contacts().map(c => c.alias), ['bob', 'cat'])
+
+  // Even if the server loses everything, whoever has collected mail before still gets what comes later.
+  await sleep(100)
+  await stop(server)
+  server = await startRelay({ port })
+  await w.pair(ann, w.person('dora'))
+  assert.deepEqual(ann.store.contacts().map(c => c.alias), ['bob', 'cat', 'dora'])
 })
 
 test('repeating a request whose answer was lost does nothing twice', async t => {

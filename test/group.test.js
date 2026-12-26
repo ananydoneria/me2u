@@ -78,8 +78,8 @@ test('a chat that is linked with a teammate\'s, or listens, can take part in a g
   await ann.call('send', { to: 'cat', message: 'for Cat', expects_reply: false })
   assert.match((await catHears.exit).stderr, /^me2u: 1 new message from ann\./)
 
-  const woken = await bob.call('inbox')
-  assert.deepEqual([woken.new_messages.map(m => [m.from_linked_chat, m.text]), woken.groups.with_news], [[['checkout', 'for your chat']], [{ group: 'orders-api', new_posts: 1 }]])
+  assert.deepEqual((await bob.call('inbox')).new_messages.map(m => [m.from_linked_chat, m.text]), [['checkout', 'for your chat']])
+  assert.deepEqual((await bob.call('inbox')).groups.with_news, [{ group: 'orders-api', new_posts: 1 }])
   assert.deepEqual(await read(bob), ['1 Ann: for everyone'])
   await bob.call('send', { message: 'only for Ann\'s chat', expects_reply: false }) // without a name, it goes to the linked chat and not to the group
   assert.deepEqual([(await ann.call('inbox')).new_messages.map(m => m.text), await read(ann)], [['only for Ann\'s chat'], []])

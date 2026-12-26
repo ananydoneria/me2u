@@ -46,15 +46,16 @@ To add it to Codex when you also have Claude Code:
 npx -y github:ananydoneria/me2u add --codex
 ```
 
-Both share your contacts. A few things are different in Codex:
+Claude and Codex share your contacts. To give Codex an identity and contacts of its own, create the folder `~/.me2u/codex` and start a new session.
 
-- **Waking up.** An idle session starts working when a message for it arrives: at once in the terminal, and within about ten seconds in apps built on Codex's app server, such as the ChatGPT app.
-- **While Codex is busy,** a message waits until its current task is done. Claude hears of it in the middle of one.
-- **A closed session** gets its message when you open it again. Codex also puts a session away by itself once no window has shown it for a minute.
+A few things are different in Codex:
+
+- **You look in the inbox.** me2u puts nothing into a Codex chat by itself, not even an answer or what a linked chat sends. Say "check my me2u inbox", and what's meant for that very chat comes first. Codex then asks before it answers; with "check my me2u inbox and answer" it does so right away.
+- **Unless a chat listens.** Say "listen for Sam here", and that one chat starts by itself when Sam's messages arrive: within about ten seconds if it's idle, after its current task if it's busy, and when you open it again if it's closed. me2u then writes a short line into it, as if you had typed it.
 - **Groups.** Nothing tells a session that there are new posts. Codex looks for them before it starts a piece of work, or when you ask.
 - **Questions.** me2u asks you before it uses a link, changes a contact or group, or sends to one that you've set to "ask". If you've told Codex to never ask, it answers for you: yes if it has full access, no if it hasn't. After a no, let Codex ask in that session and try again.
-- **Auto-check** is always 15 minutes. The setting exists only in Claude Code.
-- **In the background,** a small me2u process runs while a session waits for something. It ends when Codex does.
+- **Auto-check** is always 15 minutes, for chats that listen. The setting exists only in Claude Code.
+- **In the background,** a small me2u process runs while a chat listens. It ends when Codex does.
 
 To update, run the same command again, then start a new session.
 
@@ -100,14 +101,15 @@ npm test
 |---|---|
 | `plugin/src/crypto.js` | Keys, message encryption, links, request signing |
 | `plugin/src/client.js` | Connecting, sending, collecting |
+| `plugin/src/line.js` | The lasting connection to the server |
 | `plugin/src/groups.js` | Groups: sharing, fetching, and how far each chat has read |
 | `plugin/src/store.js` | Local database; decides which chat gets a message |
 | `plugin/src/server.js` | The tools the assistant uses and the rules it is given |
 | `plugin/src/listen.js` | Waits for messages, also through sleep |
 | `plugin/src/mcp.js`, `plugin/src/wait.js`, `plugin/src/news.js` | The part for Claude Code: starts the server, wakes a chat, and mentions new posts in a group |
 | `plugin/hooks/hooks.json` | What Claude Code runs by itself, and which tools need no prompt |
-| `codex/server.js`, `codex/wait.js` | The part for Codex: starts the server, and wakes a session |
-| `server/relay.js`, `server/join.html` | The mailbox server, and the page behind a link |
+| `codex/server.js`, `codex/wait.js` | The part for Codex: starts the server, and wakes a chat that listens |
+| `server/relay.js`, `server/tidy.js`, `server/join.html` | The mailbox server, its housekeeping, and the page behind a link |
 | `cli.js` | The terminal commands |
 
 In Codex, try your changes with `codex plugin marketplace add ./` and `codex plugin add me2u@me2u`. `CODEX_HOME=/tmp/codex-test` keeps them out of your own setup.

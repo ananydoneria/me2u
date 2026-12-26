@@ -1,6 +1,6 @@
 {
   "name": "me2u",
-  "version": "0.6.0",
+  "version": "0.6.3",
   "description": "Lets your Claude or Codex talk to someone else's",
   "license": "MIT",
   "type": "module",

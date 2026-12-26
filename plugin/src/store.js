@@ -67,9 +67,12 @@ export function openStore(dir = home()) {
   const run = (text, ...args) => Number(db.prepare(text).run(...args).changes)
   const get = (text, ...args) => db.prepare(text).get(...args)
   const all = (text, ...args) => db.prepare(text).all(...args)
+  let inside = false
   const transaction = fn => {
+    if (inside) return fn() // part of a larger one
     db.exec('BEGIN IMMEDIATE')
-    try { const out = fn(); db.exec('COMMIT'); return out } catch (e) { db.exec('ROLLBACK'); throw e }
+    inside = true
+    try { const out = fn(); db.exec('COMMIT'); return out } catch (e) { db.exec('ROLLBACK'); throw e } finally { inside = false }
   }
 
   const store = {
@@ -169,6 +172,8 @@ export function openStore(dir = home()) {
     },
     /** The chat could not be told after all. Its messages wait again, for this chat or for another one that listens. */
     notTold: chat => run(`UPDATE messages SET state = 'new' WHERE state = 'announced' AND conversation IN (SELECT id FROM conversations WHERE owner = ?)`, chat),
+    /** Whether a chat has only just been woken, and has not read yet what for. Everything that had arrived by then is here. */
+    justWoken: chat => Date.now() - (get('SELECT told FROM chats WHERE id = ?', chat)?.told ?? 0) < 60_000 && store.open(chat).some(m => m.state === 'announced'),
     canTellAgain: (chat, every) => every > 0 && get('SELECT tries FROM chats WHERE id = ?', chat).tries < MOST_TRIES && store.open(chat).length > 0,
 
     // --- linked chats ---

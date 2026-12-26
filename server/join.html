@@ -104,7 +104,7 @@
       say('what', 'Run this in a terminal. It adds me2u to Claude Code, or to Codex if you don\'t have Claude Code, and leaves the link unused.')
       say('paste-title', '2. Paste the link into the chat that should join')
       say('paste-what', 'Use the chat that works on the project, or start a new one there. You\'re asked to confirm, and the two chats are linked. If the chat was open before you got me2u, close it and open it again first.')
-      say('terms', 'Once linked, the two chats hear each other directly, and your two assistants can message each other without asking you each time; you can tell yours to ask first. Your other chats stay quiet. The link works once and expires after 7 days.')
+      say('terms', 'Once linked, what one chat sends goes straight to the other; in Codex it waits there until you ask for it. Your two assistants can message each other without asking you each time; you can tell yours to ask first. Your other chats stay quiet. The link works once and expires after 7 days.')
     }
   } else if (location.pathname.endsWith('/join')) { $('run').hidden = true; show('broken') }
   else {

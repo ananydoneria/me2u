@@ -1,18 +1,20 @@
-// Waits for messages on behalf of all Codex sessions and wakes them. server.js starts it. It ends with the Codex that it is
-// given, when no session waits for anything any more, and when me2u is updated or removed.
+// Waits for messages for Codex sessions that listen. server.js starts it. It ends with the Codex that it is
+// given, when no session listens any more, and when me2u is updated or removed.
 //
 // Nothing in Codex lets a plugin start a turn. But a message can be queued for a session, as "codex queue" does by hand. Codex
 // delivers it within seconds if the session is idle, after the current task if it is busy, and once it is opened if it is closed.
+import './home.js'
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, readlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { makeClient } from '../plugin/src/client.js'
 import { collect, news } from '../plugin/src/listen.js'
 import { alive, openStore } from '../plugin/src/store.js'
-import { every, waiterOf, waitingSessions } from './sessions.js'
+import { every, WAKE_PROBLEM, waiterOf, waitingSessions } from './sessions.js'
 
 const TRY_AGAIN_MS = 10 * 60_000 // after a session could not be woken
 
@@ -39,8 +41,8 @@ function findCodex() {
 const thread = chat => chat.slice('codex '.length), options = { timeout: 20_000, windowsHide: true }
 
 /** Whether an earlier wake-up is still in the session's queue, because Codex is busy there. Only Codex's app server can tell. */
-const stillQueued = chat => new Promise(done => {
-  const server = execFile(findCodex(), ['app-server'], options, () => done(false))
+const stillQueued = (command, chat) => new Promise(done => {
+  const server = execFile(command, ['app-server'], options, () => done(false))
   server.stdin.on('error', () => {})
   createInterface({ input: server.stdout }).on('line', line => {
     let answer
@@ -55,16 +57,42 @@ const stillQueued = chat => new Promise(done => {
     { id: 1, method: 'thread/queue/list', params: { threadId: thread(chat) } },
   ]) server.stdin.write(JSON.stringify(message) + '\n')
 })
-/** Resolves with whether Codex took it. It does not if the session was archived or deleted. */
-const wake = (chat, text) => new Promise(done => execFile(findCodex(), ['queue', '--thread', thread(chat), '--message', text], options, err => done(!err)))
+
+const runCodex = promisify(execFile)
+// Older CLIs can take "queue" for a prompt and reject --thread instead.
+const noQueue = /(?:unknown|unrecognized|no such|invalid) (?:sub)?command\W+queue\b|unexpected argument\W+--thread\b/i
+let retryAt = 0
+/** A refused session affects only that chat. Never put command output in a message to the user. */
+async function wake(chat, text) {
+  if (Date.now() < retryAt) return false
+  const command = findCodex()
+  if (await stillQueued(command, chat)) return true
+  if (!waitingSessions(store).includes(chat)) return false // the user stopped listening during the queue check
+  try {
+    await runCodex(command, ['queue', '--thread', thread(chat), '--message', text], options)
+  } catch (err) {
+    let problem
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ENOEXEC'].includes(err.code)) problem = 'cannot start'
+    else if (noQueue.test(err.stderr)) problem = 'no queue'
+    if (problem) {
+      store.set(WAKE_PROBLEM, problem)
+      retryAt = Date.now() + TRY_AGAIN_MS // other chats need not launch the same broken command
+    }
+    return false
+  }
+  if (store.setting(WAKE_PROBLEM)) store.run('DELETE FROM settings WHERE key = ?', WAKE_PROBLEM)
+  return true
+}
 
 const waiting = new Set()
 async function waitFor(chat) {
   waiting.add(chat)
+  const gone = () => !waitingSessions(store).includes(chat)
   try {
-    for (let text; (text = await news({ store, chat, every: () => every(store, chat), kept: true }));) {
-      if (await stillQueued(chat) || await wake(chat, text)) continue
+    for (let text; (text = await news({ store, chat, every: () => every(store, chat), kept: true, gone }));) {
+      if (await wake(chat, text)) continue
       store.notTold(chat)
+      if (gone()) break
       await sleep(TRY_AGAIN_MS)
     }
   } finally { waiting.delete(chat) }
@@ -75,12 +103,14 @@ function quit() {
   store.run('DELETE FROM chats WHERE id = ? AND waiter = ?', self, process.pid)
   process.exit()
 }
+if (!waitingSessions(store).length) quit() // the last listener may have stopped while this process was starting
 collect(makeClient(store), new AbortController().signal)
 for (let looked = 0; ; await sleep(1000)) {
   if (!alive(codex) || !existsSync(fileURLToPath(import.meta.url))) quit()
   if (Date.now() - looked < 5000) continue
   looked = Date.now()
   if (!store.beat(self, process.pid)) quit()
-  for (const chat of waitingSessions(store)) if (!waiting.has(chat)) waitFor(chat)
-  if (!waiting.size) quit()
+  const sessions = waitingSessions(store)
+  if (!sessions.length) quit()
+  for (const chat of sessions) if (!waiting.has(chat)) waitFor(chat)
 }

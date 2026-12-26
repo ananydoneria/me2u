@@ -73,7 +73,7 @@ test('new messages interrupt no chat until its user says to listen there', async
   await client.join({ link: (await a.call('invite')).link, name: 'Cat' })
   await a.call('inbox')
   const older = await chat(), front = await chat(), forCat = await chat({ contact: 'cat' })
-  await sleep(400)
+  await until(() => ann.store.get('SELECT count(*) n FROM chats WHERE waiter IS NOT NULL').n === 3, 20_000) // all three listen
   await tell('are you there?')
   assert.equal((await front.waiter.exit).code, 2)
   assert.equal((await front.tools.call('inbox')).new_messages[0].text, 'are you there?')

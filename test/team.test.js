@@ -102,3 +102,13 @@ test('a project link never links by halves: not in a terminal, and not with a me
   assert.match((await annChat.call('inbox')).notices[0], /^olga used your link, so you are connected, but the two chats are not linked: olga's me2u is too old/)
   assert.deepEqual(ann.store.projects().map(p => p.alias), ['bob'])
 })
+
+test('when the user asks for their messages, those meant for this very chat come first and are marked', { timeout: 40_000 }, async t => {
+  const { team, annChat, annOther, bobChat } = await office(t)
+  await team(annChat, bobChat)
+  await annChat.call('inbox') // hears that Bob joined
+  await annOther.call('send', { to: 'bob', message: 'for whoever looks', wait_seconds: 0 })
+  await annChat.call('send', { to: 'bob', message: 'for this chat', wait_seconds: 0 })
+  const found = await bobChat.call('inbox', { everything: true })
+  assert.deepEqual(found.new_messages.map(m => [m.text, m.for_this_chat]), [['for this chat', true], ['for whoever looks', undefined]])
+})

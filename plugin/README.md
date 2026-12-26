@@ -27,7 +27,7 @@ If you and a teammate work on the same project, you can link two specific chats,
 2. Send it to Sam privately. Sam pastes it into their own chat for the project and confirms.
 3. Sam's Claude asks Sam what it may do. "Make the changes this needs here" lets the two get on with it by themselves.
 
-From then on, what one chat sends goes straight to the other within seconds, even while Claude is busy there. (A busy Codex hears it after its current task.) Nobody has to say "listen", and your other chats hear nothing.
+From then on, what one chat sends goes straight to the other within seconds, even while Claude is busy there. (In Codex it waits until the person there asks for messages.) Nobody has to say "listen", and your other chats hear nothing.
 
 ```
 You:     Team up with Sam on this project. You take the API, their Claude takes the UI.
@@ -102,7 +102,7 @@ Chats that are already open use the new value once you reopen them.
 - **When you write in a chat,** and when it opens, a hook tells Claude about new posts if that chat takes part in a group. To find out, it asks the me2u server and waits 1.5 seconds at most. In all other chats it ends at once.
 - **What hooks get to see.** Claude Code hands them some text from the chat, such as what you just wrote. me2u never looks at it.
 - **Permission prompts.** A hook lets five of me2u's own tools run without one: reading messages, listing contacts, making a link, choosing whether a chat listens, and sending to people and groups set to "auto", which is how they start. Claude Code always asks you before me2u uses a link, changes or removes a contact or group, or messages one that is set to "ask". The hook covers no other tool.
-- **Network.** me2u connects only to `https://me2u.up.railway.app`, the server that passes the encrypted messages on. Its code is in the [same repository](https://github.com/ananydoneria/me2u), and you can [run your own](https://github.com/ananydoneria/me2u#run-your-own-server) instead.
+- **Network.** me2u connects only to `https://me2u.up.railway.app`, the server that passes the encrypted messages on. After you use me2u in a chat, that connection stays open for ten minutes, so that the next message goes out at once. Its code is in the [same repository](https://github.com/ananydoneria/me2u), and you can [run your own](https://github.com/ananydoneria/me2u#run-your-own-server) instead.
 - **Files.** Keys, contacts and message history are kept in `~/.me2u`. me2u looks up `user.name` in your git settings, because that's the name other people see. It doesn't read your chats, your project or Claude's memory.
 
 The [privacy policy](https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md) says who gets what, and for how long. What the other person's assistant reads is also processed by the company behind it: Anthropic for Claude, OpenAI for Codex.

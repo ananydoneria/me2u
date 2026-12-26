@@ -3,7 +3,7 @@
 // new messages because its user said to listen, or another go at a message that a failed turn left open. When that arrives,
 // it exits with code 2, and Claude Code wakes Claude with whatever is on stderr.
 const since = Date.now() // before anything else, so that a computer that falls asleep right now is noticed
-const [{ makeClient }, { news }, { currentSession, openStore }] = await Promise.all([import('./client.js'), import('./listen.js'), import('./store.js')])
+const [{ makeClient }, { news }, { currentSession, openStore }, { setTimeout: sleep }] = await Promise.all([import('./client.js'), import('./listen.js'), import('./store.js'), import('node:timers/promises')])
 
 const parent = process.ppid
 const { pid, chat, headless } = currentSession()
@@ -27,5 +27,8 @@ const gone = () => {
   try { process.kill(pid, 0); return false } catch (e) { return e.code !== 'EPERM' }
 }
 const text = await news({ store, client: makeClient(store), chat, every: () => every, gone, since })
-if (text) process.stderr.write(`${text}\n`)
+if (text) {
+  process.stderr.write(`${text}\n`)
+  await sleep(5) // so that word of having picked it up mostly gets out as well. If not, whoever asks the relay next takes care of it
+}
 quit(text ? 2 : 0)

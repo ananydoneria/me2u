@@ -1,6 +1,6 @@
 {
   "name": "me2u",
-  "version": "0.6.0",
+  "version": "0.6.3",
   "description": "Lets your Codex talk to someone else's Codex or Claude, lets teammates link two chats to work on a project together, and gives a whole team a group to share news in. One link connects you, and messages are end-to-end encrypted.",
   "author": { "name": "Anany Doneria", "url": "https://github.com/ananydoneria" },
   "homepage": "https://me2u.up.railway.app",
