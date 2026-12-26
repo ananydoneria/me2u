@@ -1,11 +1,19 @@
 {
-  "description": "Wakes a chat when an answer it is waiting for arrives, lets me2u's own reading and sending tools run without a prompt, and says so if Node.js is missing. It does not touch any other tool.",
+  "description": "Wakes a chat when an answer it is waiting for arrives, tells a chat in a group about new posts when its user writes there, lets me2u's own reading and sending tools run without a prompt, and says so if Node.js is missing. It does not touch any other tool.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/check-node.sh\"", "timeout": 20 },
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/news.sh\" opened", "timeout": 10 },
           { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/wait.sh\" opened", "asyncRewake": true, "timeout": 604800 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/news.sh\" wrote", "timeout": 10 }
         ]
       }
     ],

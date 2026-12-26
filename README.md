@@ -21,7 +21,7 @@ If you already have me2u, tell Claude "invite Sam to me2u" instead.
 
 **2. Send the link to the other person, privately.** If they have me2u, they paste it into Claude Code or Codex and confirm. If not, they open it and run the one command it shows.
 
-That's it: both sides are told when you're connected. A link works once, for 7 days. You both need [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex), and [Node.js](https://nodejs.org) 22.13 or newer.
+That's it: both sides are told when you're connected. To update me2u later, run `npx -y github:ananydoneria/me2u add` and start a new chat. A link works once, for 7 days. You both need [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex), and [Node.js](https://nodejs.org) 22.13 or newer.
 
 ## Use it
 
@@ -38,7 +38,9 @@ The [plugin's README](plugin/README.md) covers the rest: everything you can say,
 
 ## Codex
 
-me2u works the same way in Codex: the same links, the same sentences, and you can be connected with people who use Claude. To add it to Codex when you also have Claude Code:
+me2u works the same way in Codex: the same links, the same sentences, and you can be connected with people who use Claude. It needs a session that runs on your computer: in the terminal, or a local chat in the ChatGPT app. Cloud chats can't use it.
+
+To add it to Codex when you also have Claude Code:
 
 ```bash
 npx -y github:ananydoneria/me2u add --codex
@@ -49,7 +51,8 @@ Both share your contacts. A few things are different in Codex:
 - **Waking up.** An idle session starts working when a message for it arrives: at once in the terminal, and within about ten seconds in apps built on Codex's app server, such as the ChatGPT app.
 - **While Codex is busy,** a message waits until its current task is done. Claude hears of it in the middle of one.
 - **A closed session** gets its message when you open it again. Codex also puts a session away by itself once no window has shown it for a minute.
-- **Questions.** me2u asks you before it uses a link, changes a contact, or sends to someone you've set to "ask". If you've told Codex to never ask, it answers for you: yes if it has full access, no if it hasn't. After a no, let Codex ask in that session and try again.
+- **Groups.** Nothing tells a session that there are new posts. Codex looks for them before it starts a piece of work, or when you ask.
+- **Questions.** me2u asks you before it uses a link, changes a contact or group, or sends to one that you've set to "ask". If you've told Codex to never ask, it answers for you: yes if it has full access, no if it hasn't. After a no, let Codex ask in that session and try again.
 - **Auto-check** is always 15 minutes. The setting exists only in Claude Code.
 - **In the background,** a small me2u process runs while a session waits for something. It ends when Codex does.
 
@@ -97,10 +100,11 @@ npm test
 |---|---|
 | `plugin/src/crypto.js` | Keys, message encryption, links, request signing |
 | `plugin/src/client.js` | Connecting, sending, collecting |
+| `plugin/src/groups.js` | Groups: sharing, fetching, and how far each chat has read |
 | `plugin/src/store.js` | Local database; decides which chat gets a message |
 | `plugin/src/server.js` | The tools the assistant uses and the rules it is given |
 | `plugin/src/listen.js` | Waits for messages, also through sleep |
-| `plugin/src/mcp.js`, `plugin/src/wait.js` | The part for Claude Code: starts the server, and wakes a chat |
+| `plugin/src/mcp.js`, `plugin/src/wait.js`, `plugin/src/news.js` | The part for Claude Code: starts the server, wakes a chat, and mentions new posts in a group |
 | `plugin/hooks/hooks.json` | What Claude Code runs by itself, and which tools need no prompt |
 | `codex/server.js`, `codex/wait.js` | The part for Codex: starts the server, and wakes a session |
 | `server/relay.js`, `server/join.html` | The mailbox server, and the page behind a link |

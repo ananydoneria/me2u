@@ -52,6 +52,17 @@ export function openStore(dir = home()) {
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, pid INTEGER, used INTEGER, waiter INTEGER, beat INTEGER DEFAULT 0);
     -- Whose new messages a chat receives, because its user asked for them there. contact '*' is everyone.
     CREATE TABLE IF NOT EXISTS listening (chat TEXT, contact TEXT, PRIMARY KEY (chat, contact));
+    -- Groups: see groups.js. title: what its maker called it. alias: its name here. pulled: the last post fetched, and checked: when.
+    CREATE TABLE IF NOT EXISTS groups (
+      id TEXT PRIMARY KEY, key TEXT, title TEXT, alias TEXT UNIQUE COLLATE NOCASE, trust TEXT NOT NULL DEFAULT 'auto',
+      pulled INTEGER DEFAULT 0, checked INTEGER DEFAULT 0, gone INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS members (grp TEXT, id TEXT, name TEXT, PRIMARY KEY (grp, id));
+    -- n: the post's number, the same for everyone. chat: which of this user's chats wrote it, if one did.
+    CREATE TABLE IF NOT EXISTS posts (
+      grp TEXT, n INTEGER, id TEXT, sender TEXT, topic TEXT, text TEXT, ts INTEGER, chat TEXT, auto INTEGER DEFAULT 0,
+      PRIMARY KEY (grp, n), UNIQUE (grp, id));
+    -- The chats that take part in a group. seen: the last post a chat has read. told: the last one it has been told about.
+    CREATE TABLE IF NOT EXISTS following (chat TEXT, grp TEXT, seen INTEGER, told INTEGER, PRIMARY KEY (chat, grp));
   `)
   const run = (text, ...args) => Number(db.prepare(text).run(...args).changes)
   const get = (text, ...args) => db.prepare(text).get(...args)
@@ -62,7 +73,7 @@ export function openStore(dir = home()) {
   }
 
   const store = {
-    run, get, all, transaction, close: () => db.close(),
+    dir, run, get, all, transaction, close: () => db.close(),
     setting: key => get('SELECT value FROM settings WHERE key = ?', key)?.value,
     set: (key, value) => run('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, value),
 
@@ -74,13 +85,21 @@ export function openStore(dir = home()) {
     },
 
     // --- contacts ---
+    /** The first of these names that no contact or group has, or else the first one with a number. */
+    freeName(...names) {
+      const free = name => !get('SELECT 1 FROM contacts WHERE alias = ? UNION SELECT 1 FROM groups WHERE alias = ?', name, name)
+      let name = names.find(n => n && free(n))
+      for (let n = 2; !name; n++) if (free(`${names[0]}-${n}`)) name = `${names[0]}-${n}`
+      return name
+    },
     contacts: () => all('SELECT * FROM contacts ORDER BY alias'),
     contactById: id => get('SELECT * FROM contacts WHERE id = ?', id),
     findContact(who) {
       const found = get('SELECT * FROM contacts WHERE alias = ?', String(who ?? '').trim())
       if (found) return found
-      const names = store.contacts().map(c => c.alias)
-      throw new Error(names.length ? `No contact called "${who}". Contacts: ${names.join(', ')}.` : 'No contacts yet. Use invite to create a link, or join with one someone sent.')
+      const names = store.contacts().map(c => c.alias), groups = all('SELECT alias FROM groups WHERE gone = 0').map(g => g.alias)
+      if (!names.length && !groups.length) throw new Error('No contacts yet. Use invite to create a link, or join with one someone sent.')
+      throw new Error(`No contact called "${who}". Contacts: ${names.join(', ') || 'none'}.${groups.length ? ` Groups: ${groups.join(', ')}.` : ''}`)
     },
     /** Connecting again with someone refreshes their details and keeps the alias and trust you chose. */
     addContact(card, wantedAlias) {
@@ -92,10 +111,7 @@ export function openStore(dir = home()) {
           return store.contactById(card.id)
         }
         // "Sam Lee" becomes "sam", or "sam-lee" when there is already a sam.
-        const base = slug(wantedAlias) || slug(name.split(/\s/)[0]) || slug(name) || 'contact'
-        const free = alias => !get('SELECT 1 FROM contacts WHERE alias = ?', alias)
-        let alias = [base, slug(name)].find(a => a && free(a))
-        for (let n = 2; !alias; n++) if (free(`${base}-${n}`)) alias = `${base}-${n}`
+        const alias = store.freeName(slug(wantedAlias) || slug(name.split(/\s/)[0]) || slug(name) || 'contact', slug(name))
         run(`INSERT INTO contacts (id, alias, name, box, relay, trust, added) VALUES (?, ?, ?, ?, ?, 'auto', ?)`,
           card.id, alias, name, card.box, card.relay, Date.now())
         return store.contactById(card.id)
@@ -191,6 +207,7 @@ export function openStore(dir = home()) {
            used = excluded.used, waiter = CASE WHEN pid = excluded.pid THEN waiter END, pid = excluded.pid`, chat, pid, Date.now())
       run('DELETE FROM chats WHERE used < ?', Date.now() - 60 * DAY)
       run('DELETE FROM listening WHERE chat NOT IN (SELECT id FROM chats)')
+      run('DELETE FROM following WHERE chat NOT IN (SELECT id FROM chats)')
       run('UPDATE conversations SET owner = ? WHERE owner = ?', chat, pid) // versions before 0.3.0 knew chats by their process
     }),
     /** The chat a process is showing now. An MCP server keeps the id it was started with, so ask the hooks' latest entry. */

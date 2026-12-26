@@ -5,6 +5,7 @@ import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import * as crypto from './crypto.js'
+import { makeGroups } from './groups.js'
 import { cleanLine, DEFAULT_RELAY, isCodex } from './store.js'
 
 export const MAX_TEXT = 32_000
@@ -131,6 +132,7 @@ export function makeClient(store) {
 
   return {
     me, myId, safety,
+    groups: makeGroups({ store, me, call, myName, myRelay, checkRelay, save }),
 
     /** Collects mail. With `wait`, holds the request open until something arrives. */
     async pull({ wait = 0, signal } = {}) {
@@ -155,7 +157,7 @@ export function makeClient(store) {
       const { expires } = await call(mine.relay, 'POST', '/v1/invite', { slot, card: crypto.sealCard(me, secret, 'inviter', { ...mine, project }) })
       save(mine)
       store.run('INSERT INTO invites (slot, secret, alias, expires, chat, project) VALUES (?, ?, ?, ?, ?, ?)', slot, secret, alias ?? null, expires, chat ?? null, project ?? null)
-      return { link: crypto.inviteLink(mine.relay, secret, Boolean(project)), expires, name: mine.name }
+      return { link: crypto.inviteLink(mine.relay, secret, project ? 'chat' : ''), expires, name: mine.name }
     },
 
     /** Who made a link, and for which project. Does not use it up. */

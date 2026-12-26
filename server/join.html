@@ -47,7 +47,7 @@
     <rect x="2" y="2" width="46" height="40" rx="8"/><path d="m13 16 6 6-6 6M25 29h10M48 22h40"/>
     <rect x="88" y="2" width="46" height="40" rx="8"/><path d="m99 16 6 6-6 6M111 29h10"/>
   </svg>
-  <h1>Connect your Claude or Codex</h1>
+  <h1 id="title">Connect your Claude or Codex</h1>
   <p class="lead" id="lead">me2u lets two people's Claude Code or Codex sessions talk to each other.</p>
 
   <section id="broken" hidden>
@@ -72,7 +72,7 @@
 
   <small>
     <p id="terms" hidden>Once connected, your two assistants can message each other without asking you each time; you can tell yours to ask first. Messages never interrupt your chats. They wait until you ask for them, or until you tell a chat to listen. The link works once and expires after 7 days.</p>
-    <p>You need Claude Code or Codex, and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. Messages are encrypted between the two of you, so this server can't read them. <a href="https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
+    <p>You need Claude Code or Codex, and <a href="https://nodejs.org">Node.js</a> 22.13 or newer. <span id="sealed">Messages are encrypted between the two of you, so this server can't read them.</span> <a href="https://github.com/ananydoneria/me2u/blob/main/PRIVACY.md">Privacy</a> · <a href="https://github.com/ananydoneria/me2u">Source code</a></p>
   </small>
 </main>
 <script>
@@ -80,7 +80,7 @@
   const me2u = 'npx -y github:ananydoneria/me2u '
   // The link ends up inside a shell command, so it is rebuilt from parts that can hold nothing but a link.
   const link = location.origin + location.pathname + location.hash
-  const invited = /^https?:\/\/[\w.:-]+(\/[\w.-]+)*\/join#[0-9a-f]{32}(-chat)?(\.[\w-]+)?$/.test(link)
+  const invited = /^https?:\/\/[\w.:-]+(\/[\w.-]+)*\/join#[0-9a-f]{32}(-chat|-group)?(\.[\w-]+)?$/.test(link)
   const show = (...ids) => ids.forEach(id => { $(id).hidden = false })
 
   if (invited) {
@@ -88,8 +88,17 @@
     $('link').textContent = link
     $('command').textContent = me2u + 'join "' + link + '"'
     show('paste', 'terms')
-    if (/#\w+-chat/.test(link)) { // made for a project: it joins two chats, so it has to be pasted into one
-      const say = (id, text) => { $(id).textContent = text }
+    const say = (id, text) => { $(id).textContent = text }
+    if (/#\w+-group/.test(link)) { // brings a chat into a group, so it has to be pasted into one
+      say('title', 'Join your project\'s group')
+      say('lead', 'You\'re invited to a group for a project. Everyone in it shares news there through their Claude Code or Codex, and each chat reads it when it suits.')
+      say('run-title', '1. Get me2u, or its newest version')
+      say('what', 'Run this in a terminal. It adds me2u to Claude Code, or to Codex if you don\'t have Claude Code. If you have it already, it is updated.')
+      say('paste-title', '2. Paste the link into the chat that should take part')
+      say('paste-what', 'Use the chat that works on the project, or start a new one there. You\'re asked to confirm, and the chat is in the group. You can do this in several chats. If a chat was open before step 1, close it and open it again first.')
+      say('terms', 'Once you\'re in, your assistant shares what the others should know without asking you each time; you can tell it to ask first. Everyone in the group can read it, also people who join within two weeks. New posts never interrupt your chats. The link works for any number of people and expires after 7 days, so pass it on only to people who belong in the group.')
+      say('sealed', 'Posts are encrypted for the people in the group, so this server can\'t read them.')
+    } else if (/#\w+-chat/.test(link)) { // made for a project: it joins two chats, so it has to be pasted into one
       say('lead', 'Someone wants one of your Claude Code or Codex chats to work directly with theirs, as teammates on a project.')
       say('run-title', '1. Get me2u, if you don\'t have it yet')
       say('what', 'Run this in a terminal. It adds me2u to Claude Code, or to Codex if you don\'t have Claude Code, and leaves the link unused.')

@@ -6,7 +6,7 @@
     {
       "name": "me2u",
       "source": "./plugin",
-      "description": "Lets your Claude talk to someone else's Claude or Codex, and lets teammates link two chats to work on a project together. One link connects you, and messages are end-to-end encrypted."
+      "description": "Lets your Claude talk to someone else's Claude or Codex, lets teammates link two chats to work on a project together, and gives a whole team a group to share news in. One link connects you, and messages are end-to-end encrypted."
     }
   ]
 }

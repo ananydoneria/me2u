@@ -6,9 +6,9 @@ import { homedir } from 'node:os'
 const REPO = 'ananydoneria/me2u'
 const USAGE = `me2u invite [name]     add me2u to Claude Code and get a link to send to someone
 me2u join LINK         add me2u to Claude Code and connect with whoever sent you the link
-                       (a link made for a project is then pasted into the chat that should join)
+                       (a link for a project or a group is then pasted into the chat that should join)
 me2u add               only add me2u to Claude Code, or update it
-me2u log [contact]     read your conversations
+me2u log [name]        read your conversations, or what was shared in a group
 me2u relay [--port 8787] [--host 127.0.0.1] [--db relay.db] [--key SECRET]   run a relay
 
 Without Claude Code on this computer, me2u is added to Codex. With --codex it always is.`
@@ -19,7 +19,7 @@ const must = (app, { status, stdout, stderr }) => {
   if (status) throw new Error(`${app.name} could not add or update the plugin, so nothing was connected:\n${stderr || stdout}\nIf your ${app.name} is old, update it with: ${app.update}`)
 }
 const CLAUDE = {
-  name: 'Claude Code', chat: 'chat', update: 'claude update', commands: ['claude'],
+  name: 'Claude Code', chat: 'chat', where: '', update: 'claude update', commands: ['claude'],
   add(claude, update) {
     const plugin = JSON.parse(run(claude, 'plugin', 'list', '--json').stdout || '[]').find(p => p.id.startsWith('me2u@'))
     if (plugin && !plugin.enabled) run(claude, 'plugin', 'enable', plugin.id)
@@ -30,7 +30,7 @@ const CLAUDE = {
   },
 }
 const CODEX = {
-  name: 'Codex', chat: 'session', update: 'codex update',
+  name: 'Codex', chat: 'session', where: ' It has to run on this computer: Cloud chats in the ChatGPT app cannot use me2u.', update: 'codex update',
   commands: ['codex', ...['/Applications', `${homedir()}/Applications`].map(dir => `${dir}/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`)],
   add(codex, update) {
     // Only me2u's own marketplace: the whole list also comes from OpenAI's server, and takes minutes when that is slow to answer.
@@ -50,7 +50,7 @@ function addPlugin(codex, update) {
     : 'Neither Claude Code nor Codex was found. Install Claude Code from https://claude.com/claude-code or Codex from https://developers.openai.com/codex, then run this again.')
 }
 
-const whatNow = (who, { name, chat }) => `
+const whatNow = (who, { name, chat, where }) => `
 In ${name} you can now say:
   "Ask ${who}'s assistant what it is working on."
   "Listen for ${who} here."   in a ${chat} that should answer ${who}'s questions
@@ -58,7 +58,7 @@ In ${name} you can now say:
 
 Your ${chat}s stay quiet otherwise: messages from ${who} wait until you ask for them.
 Your two assistants message each other without asking you first. To approve every message, say "set ${who} to ask".
-If ${name} is already open, start a new ${chat}.`
+If ${name} is already open, start a new ${chat}.${where}`
 
 /** Loads nothing of the plugin but its cryptography, which is all that the Docker image holds. */
 async function relay({ port, host, db, key }) {
@@ -103,10 +103,22 @@ async function main() {
     console.log(`\nConnected to ${news.name}.\n${whatNow(news.alias, app)}`)
   } else if (command === 'join') {
     const link = rest.join(' ')
-    const { relay } = readInviteLink(link) // before anything is installed
+    const { relay, forGroup } = readInviteLink(link) // before anything is installed
     process.env.ME2U_RELAY ||= relay // whoever runs this command has chosen the server in their link
-    const app = addPlugin(values.codex)
-    const { contact, name, unused, project, from } = await makeClient(openStore()).join({ link })
+    const app = addPlugin(values.codex, forGroup) // a me2u that is already there may be too old for groups
+    const client = makeClient(openStore())
+    if (forGroup) {
+      const { title, from } = await client.groups.join({ link })
+      return console.log(`
+me2u is ready. This link${from ? ` from ${from}` : ''} is for the group "${title}".
+
+Paste it into each ${app.name} ${app.chat} of yours that should take part:
+
+  ${link}
+
+If that ${app.chat} is already open, close it and open it again first, so that it finds this version of me2u.${app.where}`)
+    }
+    const { contact, name, unused, project, from } = await client.join({ link })
     if (unused || project) return console.log(`
 me2u is ready. This link${from ? ` from ${from}` : ''} joins two chats, to work on "${project}" together.
 
@@ -117,17 +129,24 @@ Paste it into the ${app.name} ${app.chat} of yours that should join:
 If that ${app.chat} is already open, close it and open it again first, so that it finds me2u.`)
     console.log(`\nConnected to ${contact.name}. They see you as ${name}.\n${whatNow(contact.alias, app)}`)
   } else if (command === 'add') {
-    const { name, chat } = addPlugin(values.codex, true)
-    console.log(`me2u is ready in ${name}. If it is already open, start a new ${chat} there.`)
+    const { name, chat, where } = addPlugin(values.codex, true)
+    console.log(`me2u is ready in ${name}. If it is already open, start a new ${chat} there.${where}`)
   } else if (command === 'log') {
-    const store = openStore(), contact = rest[0] && store.findContact(rest[0])
-    const client = makeClient(store)
-    try { while (await client.pull()); } catch (err) { console.error(err.message) } // nothing may have collected new ones yet
+    const store = openStore(), client = makeClient(store), { groups } = client
     const printable = text => text.replace(/[^\P{C}\n\t]/gu, '')
+    const group = rest[0] && groups.find(rest[0]), contact = rest[0] && !group && store.findContact(rest[0])
+    if (group) {
+      await groups.fetch(group).catch(err => console.error(err.message))
+      const posts = groups.latest(group, -1) // all of them
+      for (const p of posts) console.log(`\n${new Date(p.ts).toLocaleString()}  ${p.n}. ${p.sender === client.myId ? 'you' : groups.nameOf(group, p.sender)}${p.topic ? `  [${printable(p.topic)}]` : ''}\n${printable(p.text)}`)
+      if (!posts.length) console.log('Nothing has been shared yet.')
+      return
+    }
+    try { while (await client.pull()); } catch (err) { console.error(err.message) } // nothing may have collected new ones yet
     const rows = store.all(`
       SELECT m.*, c.topic, p.alias FROM messages m LEFT JOIN conversations c ON c.id = m.conversation
       LEFT JOIN contacts p ON p.id = m.contact WHERE m.direction != 'notice' AND (? IS NULL OR m.contact = ?) ORDER BY m.seq`,
-      contact?.id ?? null, contact?.id ?? null)
+      contact ? contact.id : null, contact ? contact.id : null)
     for (const m of rows) {
       const name = m.alias ?? 'removed contact'
       const how = m.direction === 'in' ? `${name} -> you` : `you -> ${name}${m.auto ? '' : ' (you approved this)'}`

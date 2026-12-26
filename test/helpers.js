@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -78,6 +78,10 @@ export function world(t) {
       const exit = new Promise(resolve => child.on('close', code => resolve({ code, stderr })))
       return { child, exit, within: ms => Promise.race([exit, new Promise(r => setTimeout(r, ms, 'still waiting').unref())]) }
     },
+    /** What the hook tells Claude when a chat is opened, or when its user writes in it. */
+    news: (person, session, event = 'wrote', env = {}) => new Promise((resolve, reject) => execFile('/bin/sh', [file('plugin/hooks/news.sh'), event], {
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: file('plugin'), ME2U_HOME: person.dir, CLAUDE_PID: String(session.pid), CLAUDE_CODE_SESSION_ID: session.chat, ...env },
+    }, (err, stdout) => err ? reject(err) : resolve(stdout && JSON.parse(stdout).hookSpecificOutput.additionalContext))),
   }
   return w
 }

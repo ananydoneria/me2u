@@ -179,6 +179,23 @@ test('in Codex, me2u itself asks before it connects, changes a contact, or sends
   for (const { name, annotations: { destructiveHint, openWorldHint } } of tools) assert.equal(destructiveHint || openWorldHint, name === 'send', `${name}: Codex would ask a second time`)
 })
 
+test('a Codex session can take part in a group: me2u asks first, and nothing runs for it afterwards', { timeout: 40_000 }, async t => {
+  const w = world(t), [ann, bob] = ['ann', 'bob'].map(w.person)
+  await w.relay()
+  const { link, group } = await bob.client.groups.invite({ group: 'Orders API', name: 'Bob', chat: 'x' })
+  await assert.rejects(codex(t, ann, { answer: 'decline' }).call('s', 'join', { link }), /Not done: the user said no/)
+  assert.deepEqual(ann.client.groups.all(), [])
+  const yes = codex(t, ann)
+  assert.match((await yes.call('s', 'join', { link })).next, /Nothing tells you about new posts, so in a long task look again/)
+  await bob.client.groups.share(group, { text: 'hello', chat: 'x' })
+  assert.deepEqual((await yes.call('s', 'inbox', { group: 'orders-api' })).posts.map(p => p.text), ['hello'])
+  await yes.call('s', 'send_with_approval', { to: 'orders-api', message: 'hi all' })
+  await yes.call('s', 'update_contact', { contact: 'orders-api', remove: true })
+  assert.deepEqual(yes.asked, ['Join the group "Orders API", with a link from Bob? This chat then takes part in it, and your assistant can share things with everyone there without asking you each time.',
+    'Send this to orders-api, for everyone in the group?\n\nhi all', 'Leave the group orders-api?'])
+  assert.equal(waiter(ann), undefined)
+})
+
 test('the terminal command adds me2u to Codex when asked to, or when there is no Claude Code, and updates it', { timeout: 40_000 }, async t => {
   const { ann } = await friends(t), claude = join(ann.dir, 'claude'), log = join(ann.dir, 'claude.log')
   codex(t, ann)

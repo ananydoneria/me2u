@@ -12,6 +12,9 @@ export const LIMITS = {
   perSender: 200,        // uncollected messages one contact may leave in one mailbox
   messageDays: 14,       // uncollected messages are deleted after this
   linkDays: 7,
+  members: 300,          // people in one group
+  posts: 1000,           // newest posts kept for one group, each for messageDays at most
+  post: 72 * 1024,       // bytes in one post
   clockSkew: 5 * MINUTE,
   longPoll: 25,          // seconds; below the idle cut-off of common proxies
   storage: 300 * MB,     // nothing new is accepted beyond this, so the disk never fills up
@@ -21,6 +24,7 @@ export const LIMITS = {
 // Anyone may use an open relay, so no single one may use it up: [how much, per how long].
 const RATES = {
   posts: [60, MINUTE],       // messages and links from one identity
+  shares: [60, HOUR],        // posts from one member in one group
   requests: [3000, MINUTE],  // anything from one network address, which can be a whole office
   connects: [300, HOUR],     // links made and used, from one address
   bytes: [50 * MB, DAY],     // stored from one address
@@ -40,6 +44,8 @@ function network(address = '') {
   return [...head, ...Array(Math.max(0, 8 - head.length - (tail?.length ?? 0))).fill('0'), ...(tail ?? [])].slice(0, 4).join(':')
 }
 
+const NO_LINK = 'link not found or expired'
+
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
@@ -55,6 +61,11 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
       seq INTEGER PRIMARY KEY, owner TEXT, id TEXT, sender TEXT, kind TEXT, body TEXT,
       created INTEGER, collected INTEGER, UNIQUE (owner, sender, id));
     CREATE TABLE IF NOT EXISTS invites (slot TEXT PRIMARY KEY, owner TEXT, card TEXT, expires INTEGER, joined TEXT);
+    -- last: the number of the newest post. Posts are numbered in each group, so that everyone means the same one by "number 12".
+    CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, owner TEXT, last INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS members (grp TEXT, id TEXT, card TEXT, joined INTEGER, PRIMARY KEY (grp, id)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS links (slot TEXT PRIMARY KEY, grp TEXT, card TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS posts (grp TEXT, n INTEGER, id TEXT, sender TEXT, body TEXT, created INTEGER, PRIMARY KEY (grp, n), UNIQUE (grp, id));
   `)
   const sql = Object.fromEntries(Object.entries({
     allowed: 'SELECT 1 FROM allow WHERE owner = ? AND sender = ?',
@@ -71,6 +82,25 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     join: 'UPDATE invites SET joined = ?, card = NULL WHERE slot = ? AND joined IS NULL',
     sweepItems: 'DELETE FROM items WHERE created < ?',
     sweepInvites: 'DELETE FROM invites WHERE expires < ?',
+    newGroup: 'INSERT OR IGNORE INTO groups (id, owner) VALUES (?, ?)',
+    group: 'SELECT * FROM groups WHERE id = ?',
+    myGroup: 'SELECT g.* FROM groups g JOIN members m ON m.grp = g.id WHERE g.id = ? AND m.id = ?',
+    members: 'SELECT id, card FROM members WHERE grp = ? ORDER BY joined, id',
+    howMany: 'SELECT count(*) n FROM members WHERE grp = ?',
+    addMember: 'INSERT INTO members VALUES (?, ?, ?, ?) ON CONFLICT (grp, id) DO UPDATE SET card = excluded.card',
+    dropMember: 'DELETE FROM members WHERE grp = ? AND id = ?',
+    newLink: 'INSERT OR IGNORE INTO links VALUES (?, ?, ?, ?)',
+    getLink: 'SELECT * FROM links WHERE slot = ? AND expires > ?',
+    dropLinks: 'DELETE FROM links WHERE grp = ?',
+    number: 'UPDATE groups SET last = last + 1 WHERE id = ? RETURNING last',
+    addPost: 'INSERT INTO posts VALUES (?, ?, ?, ?, ?, ?)',
+    postById: 'SELECT n, created FROM posts WHERE grp = ? AND id = ?',
+    postsAfter: 'SELECT n, sender, body, created FROM posts WHERE grp = ? AND n > ? ORDER BY n LIMIT 200',
+    dropPosts: 'DELETE FROM posts WHERE grp = ? AND n <= ?',
+    passOn: 'UPDATE groups SET owner = (SELECT id FROM members WHERE grp = groups.id ORDER BY joined, id LIMIT 1) WHERE id = ? AND owner = ?',
+    dropGroup: 'DELETE FROM groups WHERE id = ?',
+    sweepPosts: 'DELETE FROM posts WHERE created < ?',
+    sweepLinks: 'DELETE FROM links WHERE expires < ?',
     stored: `SELECT (page_count - freelist_count) * page_size n FROM pragma_page_count, pragma_freelist_count, pragma_page_size`,
   }).map(([name, text]) => [name, db.prepare(text)]))
 
@@ -85,6 +115,8 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
     for (const [k, { until }] of used) if (until < now) used.delete(k)
     sql.sweepItems.run(now - LIMITS.messageDays * DAY)
     sql.sweepInvites.run(now)
+    sql.sweepPosts.run(now - LIMITS.messageDays * DAY)
+    sql.sweepLinks.run(now)
   }, 60_000)
   sweep.unref()
 
@@ -174,7 +206,9 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
       return { expires: invite.expires }
     },
     'GET /v1/invite'({ url }) {
-      const invite = sql.getInvite.get(url.searchParams.get('slot') ?? '', Date.now())
+      const slot = url.searchParams.get('slot') ?? '', invite = sql.getInvite.get(slot, Date.now())
+      // Versions before 0.6.0 take every link for one between two people. They show this text to their user.
+      if (sql.getLink.get(slot, Date.now())) throw new HttpError(409, 'this link is for a group, and the me2u in this chat is too old for that. Run this in a terminal: npx -y github:ananydoneria/me2u add . Then close this chat and open it again')
       if (!invite || invite.joined) throw new HttpError(404, 'invite not found, expired or already used')
       return { card: invite.card }
     },
@@ -191,6 +225,78 @@ export function startRelay({ port = 8787, host = '127.0.0.1', db: file = ':memor
       deliver(invite.owner, slot, me, 'pair', card)
       return {}
     },
+
+    // A group's posts are kept once for everyone, and each member fetches what they haven't got yet, whenever they like.
+    'POST /v1/group'({ me, body, from }) {
+      spend('posts', me); spend('connects', from); store(from, 0)
+      const id = str(body.group, MSG, 'group'), card = str(body.card, CARD, 'card')
+      sql.newGroup.run(id, me)
+      if (sql.group.get(id).owner !== me) throw new HttpError(409, 'group already exists')
+      sql.addMember.run(id, me, card, Date.now())
+      return {}
+    },
+    'GET /v1/group'({ me, url }) {
+      const { id, owner } = groupOf(me, url.searchParams.get('group'))
+      return { owner, members: sql.members.all(id) }
+    },
+    // Any member can make a link. It lets in as many people as there is room for, until it expires.
+    'POST /v1/group/link'({ me, body, from }) {
+      spend('posts', me); spend('connects', from); store(from, 0)
+      const { id } = groupOf(me, body.group), slot = str(body.slot, SLOT, 'slot')
+      sql.newLink.run(slot, id, str(body.card, CARD, 'card'), Date.now() + LIMITS.linkDays * DAY)
+      const link = sql.getLink.get(slot, Date.now())
+      if (link?.grp !== id) throw new HttpError(409, 'link already exists')
+      return { expires: link.expires }
+    },
+    'GET /v1/group/link'({ url }) {
+      const link = sql.getLink.get(url.searchParams.get('slot') ?? '', Date.now())
+      if (!link) throw new HttpError(404, NO_LINK)
+      return { group: link.grp, card: link.card, members: sql.howMany.get(link.grp).n }
+    },
+    'POST /v1/group/join'({ me, body, from }) {
+      spend('connects', from); store(from, 0)
+      const link = sql.getLink.get(str(body.slot, SLOT, 'slot'), Date.now()), card = str(body.card, CARD, 'card')
+      if (!link) throw new HttpError(404, NO_LINK)
+      const members = sql.howMany.get(link.grp).n
+      if (members >= LIMITS.members && !sql.myGroup.get(link.grp, me)) throw new HttpError(403, `this group is full: it has ${members} members`)
+      sql.addMember.run(link.grp, me, card, Date.now())
+      return { members: sql.howMany.get(link.grp).n }
+    },
+    'POST /v1/group/post'({ me, body, text, from }) {
+      const { id } = groupOf(me, body.group), post = str(body.id, MSG, 'id')
+      if (body.from !== me) throw new HttpError(403, 'from does not match the signature')
+      if (text.length > LIMITS.post) throw new HttpError(413, 'post too large')
+      if (!sql.postById.get(id, post)) { // if it is there, this is a repeat of a request whose answer got lost
+        spend('shares', `${me} ${id}`); store(from, text.length)
+        const { last } = sql.number.get(id)
+        sql.addPost.run(id, last, post, me, text, Date.now())
+        sql.dropPosts.run(id, last - LIMITS.posts)
+      }
+      const { n, created } = sql.postById.get(id, post)
+      return { n, created, members: sql.howMany.get(id).n }
+    },
+    'GET /v1/group/posts'({ me, url }) {
+      const posts = sql.postsAfter.all(groupOf(me, url.searchParams.get('group')).id, Number(url.searchParams.get('after')) || 0)
+      return { posts, more: posts.length === 200 }
+    },
+    // Leaves the group, or lets its owner remove someone. Whoever is removed may still have a link, so the open ones end too.
+    'POST /v1/group/leave'({ me, body }) {
+      const { id, owner } = groupOf(me, body.group), who = body.member === undefined ? me : str(body.member, ID, 'member')
+      if (who !== me) {
+        if (owner !== me) throw new HttpError(403, 'only the person who runs the group, which is its maker, can remove someone from it')
+        sql.dropLinks.run(id)
+      }
+      sql.dropMember.run(id, who)
+      sql.passOn.run(id, who)
+      if (!sql.howMany.get(id).n) { sql.dropLinks.run(id); sql.dropPosts.run(id, Number.MAX_SAFE_INTEGER); sql.dropGroup.run(id) }
+      return {}
+    },
+  }
+  /** The same answer whether a group is unknown or just not theirs. */
+  function groupOf(me, id) {
+    const group = sql.myGroup.get(str(id, MSG, 'group'), me)
+    if (!group) throw new HttpError(403, 'you are not in this group')
+    return group
   }
 
   async function handle(req, url) {

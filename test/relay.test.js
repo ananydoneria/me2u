@@ -168,5 +168,12 @@ test('repeating a request whose answer was lost does nothing twice', async t => 
   await ann.client.pull()
   await ann.client.pull()
   assert.deepEqual(inbox(ann), ['once'])
-  assert.deepEqual([...lost].sort(), ['/v1/ack', '/v1/allow', '/v1/invite', '/v1/join', '/v1/send'])
+
+  const { link } = await ann.client.groups.invite({ group: 'team', chat: 'a' }), { group } = await bob.client.groups.join({ link, chat: 'b' })
+  await bob.client.groups.share(group, { text: 'once for all', chat: 'b' })
+  await ann.client.groups.fetch(ann.client.groups.find('team'))
+  assert.deepEqual(ann.store.all('SELECT n, text FROM posts').map(p => ({ ...p })), [{ n: 1, text: 'once for all' }])
+  await bob.client.groups.leave(group)
+  assert.deepEqual([bob.client.groups.all(), (await ann.client.groups.people(ann.client.groups.find('team'))).length], [[], 1])
+  assert.deepEqual([...lost].sort(), ['/v1/ack', '/v1/allow', '/v1/group', '/v1/group/join', '/v1/group/leave', '/v1/group/link', '/v1/group/post', '/v1/invite', '/v1/join', '/v1/send'])
 })
